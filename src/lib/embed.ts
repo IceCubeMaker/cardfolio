@@ -119,8 +119,18 @@ export function prewarmEmbeddings(): void {
   void sessionPromise.catch(() => undefined);
   void indexPromise.catch(() => undefined);
   void Promise.all([sessionPromise, indexPromise])
-    .then(([session, index]) => {
+    .then(async ([session, index]) => {
       cachedReady = { session, index };
+      // Warmup inference now, during camera start, so the first real
+      // embed doesn't pay session/JIT startup inside a scan attempt.
+      try {
+        const blank = document.createElement("canvas");
+        blank.width = 8;
+        blank.height = 8;
+        await embedCanvas(blank, session);
+      } catch {
+        /* best-effort */
+      }
     })
     .catch(() => {
       cachedReady = null;

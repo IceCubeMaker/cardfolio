@@ -295,8 +295,8 @@ export function Scan({
             const [top, second] = hits;
             if (
               top &&
-              top.score >= 0.84 &&
-              (!second || top.score - second.score >= 0.025)
+              top.score >= 0.78 &&
+              (!second || top.score - second.score >= 0.02)
             ) {
               const fresh = await fetchCardsByIds(hits.map((h) => h.id));
               if (tokenRef.current !== token) return;
@@ -358,7 +358,7 @@ export function Scan({
             photoVec ??= await embedCanvas(canvas, ready.session);
             if (photoVec && tokenRef.current === token) {
               const hits = searchIndex(photoVec, ready.index, 1);
-              if (hits[0] && hits[0].score >= 0.8) {
+              if (hits[0] && hits[0].score >= 0.75) {
                 workingObs = { ...workingObs, name: hits[0].name };
               }
             }
@@ -402,7 +402,7 @@ export function Scan({
               const hit = hits[0];
               if (
                 hit &&
-                hit.score >= 0.8 &&
+                hit.score >= 0.75 &&
                 hit.name.toLowerCase() !== summary.name.toLowerCase()
               ) {
                 evidenceRef.current = {
@@ -663,7 +663,7 @@ export function Scan({
               if (vec && tokenRef.current === token) {
                 const hits = searchIndex(vec, ready.index, 3);
                 const hit = hits[0];
-                if (hit && hit.score >= 0.8) {
+                if (hit && hit.score >= 0.75) {
                   const fresh = await fetchCardsByIds([hit.id]);
                   if (fresh[0] && tokenRef.current === token) {
                     ranked = [
@@ -736,7 +736,7 @@ export function Scan({
         const changed = lastAttemptSigRef.current
           ? meanAbsDiff(lastAttemptSigRef.current, sig) > 2.5
           : true;
-        const due = sinceLast >= 900 && (changed || sinceLast > 4500);
+        const due = sinceLast >= 700 && (changed || sinceLast > 4500);
         if (due && !busyRef.current) {
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;

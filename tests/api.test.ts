@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   finishLabel,
   finishesFromApi,
@@ -6,6 +6,7 @@ import {
   toCardDetail,
   toCardInfo,
   parseNameNumber,
+  searchCardsByName,
   widenedAttempts,
 } from "../src/lib/api";
 
@@ -171,5 +172,27 @@ describe("parseNameNumber", () => {
   it("leaves plain names alone", () => {
     expect(parseNameNumber("Mr. Mime")).toEqual({ name: "Mr. Mime" });
     expect(parseNameNumber("Porygon-Z")).toEqual({ name: "Porygon-Z" });
+  });
+});
+
+describe("API resilience", () => {
+  it("retries transient 5xx responses instead of failing the search", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: [RAW] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const cards = await searchCardsByName("Charizard");
+      expect(cards).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

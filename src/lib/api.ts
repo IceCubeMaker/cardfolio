@@ -43,16 +43,26 @@ function requestHeaders(): HeadersInit {
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`${BASE}${path}`, { headers: requestHeaders() });
-  } catch {
-    throw new ApiError(
-      "No connection to the card database. Check your network.",
-      0,
-    );
-  }
-  if (!res.ok) {
+  // The upstream API 500s intermittently; retry transient failures with
+  // backoff instead of surfacing them to the scan immediately.
+  let lastError: ApiError | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, attempt === 1 ? 350 : 1000),
+      );
+    }
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}${path}`, { headers: requestHeaders() });
+    } catch {
+      lastError = new ApiError(
+        "No connection to the card database. Check your network.",
+        0,
+      );
+      continue;
+    }
+    if (res.ok) return (await res.json()) as T;
     if (res.status === 429) {
       throw new ApiError(
         "Daily rate limit reached. Add a free API key in Settings to raise it, or try again tomorrow.",
@@ -60,9 +70,13 @@ async function getJson<T>(path: string): Promise<T> {
       );
     }
     if (res.status === 404) throw new ApiError("Card not found.", 404);
-    throw new ApiError(`Card database error (${res.status}).`, res.status);
+    lastError = new ApiError(
+      `Card database error (${res.status}).`,
+      res.status,
+    );
+    if (res.status < 500) throw lastError;
   }
-  return (await res.json()) as T;
+  throw lastError ?? new ApiError("Card database error.", 0);
 }
 
 /** Preferred TCGplayer variants, most representative first. */
