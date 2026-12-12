@@ -1,7 +1,7 @@
 /* Cardfolio service worker: app-shell caching so the installed web app
    opens instantly and loads without a network. Card prices and images are
    always fetched live (cross-origin requests are left untouched). */
-const CACHE = "cardfolio-v3";
+const CACHE = "cardfolio-v4";
 const SHELL = [
   "./",
   "./index.html",
@@ -39,6 +39,8 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // Proxied card images: let HTTP cache handle them, don't grow the SW cache.
+  if (url.pathname.endsWith("/img")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(

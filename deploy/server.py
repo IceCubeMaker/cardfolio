@@ -13,6 +13,8 @@ import http.server
 import os
 import socketserver
 import sys
+import urllib.parse
+import urllib.request
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 47740
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +24,42 @@ DIST = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "dist")
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIST, **kwargs)
+
+    def do_GET(self):
+        # Same-origin card-image proxy: the phone sometimes cannot reach
+        # images.pokemontcg.io directly, but franz2 always can.
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/img":
+            self.serve_image_proxy(parsed)
+            return
+        super().do_GET()
+
+    def serve_image_proxy(self, parsed):
+        params = urllib.parse.parse_qs(parsed.query)
+        target = (params.get("u") or [""])[0]
+        try:
+            url = urllib.parse.urlparse(target)
+        except ValueError:
+            url = None
+        if not url or url.hostname != "images.pokemontcg.io" or url.scheme != "https":
+            self.send_error(http.server.HTTPStatus.NOT_FOUND, "Not found")
+            return
+        try:
+            req = urllib.request.Request(
+                target, headers={"User-Agent": "cardfolio/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=20) as upstream:
+                body = upstream.read()
+                content_type = upstream.headers.get_content_type() or "image/png"
+        except Exception:
+            self.send_error(http.server.HTTPStatus.BAD_GATEWAY, "Upstream error")
+            return
+        self.send_response(http.server.HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=86400, immutable")
+        self.end_headers()
+        self.wfile.write(body)
 
     def send_head(self):
         # SPA fallback: unknown paths (no file extension) get the app shell.

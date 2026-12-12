@@ -15,6 +15,8 @@
  * embedding scorer can slot in later without touching the pipeline.
  */
 
+import { proxiedImageUrl } from "./format";
+
 export interface VisualFeatures {
   /** 64-bit difference hash of the art region (0/1 per bit). */
   bits: Uint8Array;
@@ -157,14 +159,19 @@ export function visualSimilarity(a: VisualFeatures, b: VisualFeatures): number {
 export async function loadImageBitmap(
   url: string,
 ): Promise<ImageBitmap | null> {
-  try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    return await createImageBitmap(blob);
-  } catch {
-    return null;
+  // Same-origin proxy first (franz2 can always reach the CDN), direct as fallback.
+  const proxied = proxiedImageUrl(url);
+  for (const candidate of proxied !== url ? [proxied, url] : [url]) {
+    try {
+      const response = await fetch(candidate);
+      if (!response.ok) continue;
+      const blob = await response.blob();
+      return await createImageBitmap(blob);
+    } catch {
+      /* try next */
+    }
   }
+  return null;
 }
 
 /**

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { proxiedImageUrl } from "../lib/format";
 
 /**
  * Lazy image that only sets `src` once it is near the viewport. The native
  * `loading="lazy"` attribute is not honoured in every rendering context
- * (e.g. headless screenshots), so this is explicit.
+ * (e.g. headless screenshots), so this is explicit. Card art goes via the
+ * same-origin /img proxy first, falling back to the direct CDN URL.
  */
 export function LazyImage({
   src,
@@ -16,6 +18,7 @@ export function LazyImage({
 }) {
   const ref = useRef<HTMLImageElement | null>(null);
   const [shown, setShown] = useState(false);
+  const [direct, setDirect] = useState(false);
 
   useEffect(() => {
     const node = ref.current;
@@ -40,11 +43,14 @@ export function LazyImage({
   return (
     <img
       ref={ref}
-      src={shown ? src : undefined}
+      src={shown ? (direct ? src : proxiedImageUrl(src)) : undefined}
       alt={alt}
       className={className}
       decoding="async"
       crossOrigin="anonymous"
+      onError={() => {
+        if (!direct) setDirect(true);
+      }}
     />
   );
 }

@@ -7,6 +7,7 @@ import {
   effectiveFinish,
   money,
   priceOf,
+  proxiedImageUrl,
   relativeTime,
 } from "../lib/format";
 import { Icon } from "./ui";
@@ -73,9 +74,17 @@ export function CardSheet({
         <div className="sheet-scroll">
           <div className="sheet-art">
             <img
-              src={card.imageLarge}
+              src={proxiedImageUrl(card.imageLarge)}
+              data-fallback={card.imageLarge}
               alt={card.name}
               crossOrigin="anonymous"
+              onError={(e) => {
+                const t = e.currentTarget;
+                if (t.dataset.fallback) {
+                  t.src = t.dataset.fallback;
+                  delete t.dataset.fallback;
+                }
+              }}
             />
           </div>
 

@@ -66,6 +66,24 @@ export function displayNumber(card: CardInfo): string {
   return total ? `${card.number}/${total}` : card.number;
 }
 
+/**
+ * Routes pokemontcg.io card art through the same-origin /img proxy when
+ * available (franz2), so tiles load even when the phone cannot reach the
+ * image CDN directly. Callers keep the direct URL as onerror fallback
+ * (e.g. GitHub Pages, where no proxy exists).
+ */
+export function proxiedImageUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === "images.pokemontcg.io") {
+      return `/img?u=${encodeURIComponent(url)}`;
+    }
+  } catch {
+    /* relative or data URL: use as-is */
+  }
+  return url;
+}
+
 export function priceOf(
   card: CardInfo,
   currency: "EUR" | "USD",

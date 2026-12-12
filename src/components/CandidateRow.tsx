@@ -1,5 +1,5 @@
 import type { CardInfo, Currency } from "../types";
-import { displayNumber, money, priceOf } from "../lib/format";
+import { displayNumber, money, priceOf, proxiedImageUrl } from "../lib/format";
 import { Icon } from "./ui";
 
 export function CandidateRow({
@@ -20,12 +20,20 @@ export function CandidateRow({
     <div className={`cand${added ? " cand-added" : ""}`}>
       <img
         className="cand-img"
-        src={card.imageSmall}
+        src={proxiedImageUrl(card.imageSmall)}
+        data-fallback={card.imageSmall}
         alt=""
         loading="lazy"
         width={46}
         height={64}
         crossOrigin="anonymous"
+        onError={(e) => {
+          const t = e.currentTarget;
+          if (t.dataset.fallback) {
+            t.src = t.dataset.fallback;
+            delete t.dataset.fallback;
+          }
+        }}
       />
       <div className="cand-main">
         <span className="cand-name">{card.name}</span>

@@ -28,4 +28,16 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
       /* not a secure context or unsupported browser: the app still works */
     });
   });
+  // A new service worker taking control means a fresh bundle is waiting:
+  // reload once so stale PWAs never linger on old code.
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    try {
+      if (!sessionStorage.getItem("cf-sw-reloaded")) {
+        sessionStorage.setItem("cf-sw-reloaded", "1");
+        window.location.reload();
+      }
+    } catch {
+      window.location.reload();
+    }
+  });
 }
