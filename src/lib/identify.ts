@@ -521,7 +521,7 @@ export function presentationTop(
   if (!top) return null;
   if (isDecided(scored)) return top;
   const second = alive[1];
-  if (top.score >= 70 && (!second || top.score - second.score >= 10))
+  if (top.score >= 60 && (!second || top.score - second.score >= 12))
     return top;
   return null;
 }

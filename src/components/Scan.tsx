@@ -27,6 +27,7 @@ import {
   peekReadyEmbeddings,
   prewarmEmbeddings,
   searchIndex,
+  visionEnabled,
 } from "../lib/embed";
 import {
   candidateFeatures,
@@ -778,13 +779,13 @@ export function Scan({
       if (canvas) {
         const sig = frameSignature(canvas);
         lastSigRef.current = sig;
-        if (!peekReadyEmbeddings()) {
+        if (visionEnabled() && !peekReadyEmbeddings()) {
           if (!modelChipShownRef.current) {
             modelChipShownRef.current = true;
             setLiveGuess({
               name: "",
               matched: false,
-              info: "Loading vision model…",
+              info: "Loading vision model — scanning by text…",
             });
           }
         } else {

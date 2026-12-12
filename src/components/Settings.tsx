@@ -8,6 +8,8 @@ export function Settings({
   open,
   currency,
   onCurrency,
+  visionOn,
+  onVisionOn,
   onClose,
   onCleared,
   notify,
@@ -15,6 +17,8 @@ export function Settings({
   open: boolean;
   currency: Currency;
   onCurrency: (currency: Currency) => void;
+  visionOn: boolean;
+  onVisionOn: (enabled: boolean) => void;
   onClose: () => void;
   onCleared: () => void;
   notify: (message: string) => void;
@@ -71,6 +75,26 @@ export function Settings({
           <p>
             Values are shown in your chosen currency; the other one is always
             one glance away.
+          </p>
+        </section>
+
+        <div className="divider" />
+
+        <section>
+          <h3>Vision model</h3>
+          <div className="segmented" role="group" aria-label="Vision model">
+            <button aria-pressed={visionOn} onClick={() => onVisionOn(true)}>
+              On — fastest scans
+            </button>
+            <button aria-pressed={!visionOn} onClick={() => onVisionOn(false)}>
+              Off — instant start
+            </button>
+          </div>
+          <p>
+            The on-device model (~67 MB, downloaded once) recognises cards from
+            their artwork and makes scanning much faster. Turn it off to skip
+            the download entirely — scanning then uses text and artwork-hash
+            matching only.
           </p>
         </section>
 

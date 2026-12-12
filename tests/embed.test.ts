@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   calibrateCosine,
   candidateCosines,
+  decodeHalfArray,
   searchIndex,
+  visionEnabled,
   type EmbeddingIndex,
 } from "../src/lib/embed";
 
@@ -67,5 +69,23 @@ describe("index search", () => {
     const hits = searchIndex(query, index2, 2);
     expect(hits[0].id).toBe("card-0");
     expect(hits[0].score).toBeCloseTo(0.8, 2);
+  });
+});
+
+describe("decodeHalfArray", () => {
+  it("decodes float16 bit patterns", () => {
+    const raw = new Uint16Array([0x3c00, 0xbc00, 0x0000, 0x7c00, 0x3555]);
+    const out = decodeHalfArray(raw);
+    expect(out[0]).toBe(1);
+    expect(out[1]).toBe(-1);
+    expect(out[2]).toBe(0);
+    expect(out[3]).toBe(Infinity);
+    expect(out[4]).toBeCloseTo(0.3333, 3);
+  });
+});
+
+describe("visionEnabled", () => {
+  it("defaults to enabled when storage is unavailable", () => {
+    expect(visionEnabled()).toBe(true);
   });
 });

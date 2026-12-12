@@ -286,6 +286,19 @@ describe("presentationTop", () => {
     expect(top?.card.id).toBe("a");
     expect(top?.score).toBeGreaterThanOrEqual(70);
   });
+
+  it("presents a 60+ leader with a clear margin (OCR-only path)", () => {
+    const fake = (id: string, score: number) =>
+      ({
+        card: detail({ id }),
+        score,
+        eliminated: false,
+        reasons: [],
+      }) as never;
+    expect(presentationTop([fake("a", 65), fake("b", 50)])?.card.id).toBe("a");
+    expect(presentationTop([fake("a", 62), fake("b", 55)])).toBeNull();
+    expect(presentationTop([fake("a", 59), fake("b", 0)])).toBeNull();
+  });
 });
 
 describe("visual bonus", () => {

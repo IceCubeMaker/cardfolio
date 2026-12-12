@@ -79,18 +79,61 @@ async function loadSession(): Promise<EmbeddingSession> {
   }
 }
 
-async function loadIndex(): Promise<EmbeddingIndex> {
-  const [binResponse, metaResponse] = await Promise.all([
-    fetch(indexUrl()),
-    fetch(metaUrl()),
-  ]);
-  if (!binResponse.ok || !metaResponse.ok) {
-    throw new Error("Embedding index unavailable");
+/** Decodes a float16 array to float32 (inlined bit math; 11M conversions at index load). */
+export function decodeHalfArray(raw: Uint16Array): Float32Array {
+  const out = new Float32Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    const h = raw[i];
+    const sign = (h >> 15) & 1;
+    const exp = (h >> 10) & 0x1f;
+    const frac = h & 0x3ff;
+    let value: number;
+    if (exp === 0) value = (frac / 1024) * 2 ** -14;
+    else if (exp === 31) value = frac === 0 ? Infinity : NaN;
+    else value = (1 + frac / 1024) * 2 ** (exp - 15);
+    out[i] = sign ? -value : value;
   }
-  const [buffer, meta] = await Promise.all([
-    binResponse.arrayBuffer(),
-    metaResponse.json() as Promise<{ ids: string[]; names: string[] }>,
-  ]);
+  return out;
+}
+
+const F32_CACHE = "cardfolio-embed-v1";
+const F32_KEY = "index-f32-v1";
+
+async function loadIndex(): Promise<EmbeddingIndex> {
+  const metaResponse = await fetch(metaUrl());
+  if (!metaResponse.ok) throw new Error("Embedding index unavailable");
+  const meta = (await metaResponse.json()) as {
+    ids: string[];
+    names: string[];
+  };
+
+  // Fast path: previously decoded Float32 matrix from Cache Storage.
+  try {
+    const cache = await caches.open(F32_CACHE);
+    const hit = await cache.match(F32_KEY);
+    if (hit) {
+      const buffer = await hit.arrayBuffer();
+      const view = new DataView(buffer);
+      const count = view.getUint32(0, true);
+      const dim = view.getUint32(4, true);
+      if (
+        dim === DIM &&
+        count === meta.ids.length &&
+        buffer.byteLength === 8 + count * dim * 4
+      ) {
+        const data = new Float32Array(buffer, 8);
+        const byId = new Map<string, number>();
+        meta.ids.forEach((id, i) => byId.set(id, i));
+        return { ids: meta.ids, names: meta.names, dim, data, byId };
+      }
+    }
+  } catch {
+    /* Cache Storage unavailable: decode from float16 below */
+  }
+
+  const binResponse = await fetch(indexUrl());
+  if (!binResponse.ok) throw new Error("Embedding index unavailable");
+  const buffer = await binResponse.arrayBuffer();
   const view = new DataView(buffer);
   const count = view.getUint32(0, true);
   const dim = view.getUint32(4, true);
@@ -98,15 +141,57 @@ async function loadIndex(): Promise<EmbeddingIndex> {
     throw new Error("Embedding index malformed");
   }
   const raw = new Uint16Array(buffer, 8);
-  const data = new Float32Array(count * dim);
-  for (let i = 0; i < raw.length; i++) data[i] = halfToFloat(raw[i]);
+  const data = decodeHalfArray(raw);
   const byId = new Map<string, number>();
   meta.ids.forEach((id, i) => byId.set(id, i));
+
+  // Persist the decoded matrix so later visits skip the conversion.
+  try {
+    const packed = new ArrayBuffer(8 + data.byteLength);
+    new DataView(packed).setUint32(0, count, true);
+    new DataView(packed).setUint32(4, dim, true);
+    new Float32Array(packed, 8).set(data);
+    void caches
+      .open(F32_CACHE)
+      .then((cache) =>
+        cache.put(
+          F32_KEY,
+          new Response(packed, {
+            headers: { "Content-Type": "application/octet-stream" },
+          }),
+        ),
+      )
+      .catch(() => undefined);
+  } catch {
+    /* best-effort */
+  }
+
   return { ids: meta.ids, names: meta.names, dim, data, byId };
+}
+
+const VISION_ENABLED_KEY = "cardfolio.vision.enabled";
+
+/** Whether the on-device vision model may load at all (Settings toggle). */
+export function visionEnabled(): boolean {
+  try {
+    return localStorage.getItem(VISION_ENABLED_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function setVisionEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(VISION_ENABLED_KEY, enabled ? "1" : "0");
+  } catch {
+    /* private mode */
+  }
+  if (!enabled) cachedReady = null;
 }
 
 /** Starts loading model + index without blocking the caller. */
 export function prewarmEmbeddings(): void {
+  if (!visionEnabled()) return;
   document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
   if (!sessionPromise) {
     sessionPromise = loadSession().catch((err) => {
@@ -144,7 +229,7 @@ export function prewarmEmbeddings(): void {
 
 /** Non-blocking: returns the loaded session+index, or null if not ready yet. */
 export function peekReadyEmbeddings(): ReadyEmbeddings | null {
-  return cachedReady;
+  return visionEnabled() ? cachedReady : null;
 }
 
 /** Resolves when embeddings are ready, or null after the timeout. */
@@ -167,17 +252,6 @@ export async function readyEmbeddings(
   } catch {
     return null;
   }
-}
-
-function halfToFloat(h: number): number {
-  const sign = (h >> 15) & 1;
-  const exp = (h >> 10) & 0x1f;
-  const frac = h & 0x3ff;
-  let value: number;
-  if (exp === 0) value = (frac / 1024) * 2 ** -14;
-  else if (exp === 31) value = frac === 0 ? Infinity : NaN;
-  else value = (1 + frac / 1024) * 2 ** (exp - 15);
-  return sign ? -value : value;
 }
 
 function cosineWithRow(

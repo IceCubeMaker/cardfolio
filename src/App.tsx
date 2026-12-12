@@ -14,6 +14,7 @@ import {
   useCollection,
 } from "./lib/store";
 import { money, plural, pricesStale, sortItems } from "./lib/format";
+import { setVisionEnabled, visionEnabled } from "./lib/embed";
 import { CardTile, EmptyCollection, Summary } from "./components/Collection";
 import { Scan } from "./components/Scan";
 import { SearchModal } from "./components/SearchModal";
@@ -57,6 +58,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchPrefill, setSearchPrefill] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [visionOn, setVisionOnState] = useState<boolean>(() => visionEnabled());
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 
@@ -382,6 +384,11 @@ export default function App() {
         open={settingsOpen}
         currency={currency}
         onCurrency={setCurrency}
+        visionOn={visionOn}
+        onVisionOn={(enabled) => {
+          setVisionEnabled(enabled);
+          setVisionOnState(enabled);
+        }}
         onClose={() => setSettingsOpen(false)}
         onCleared={() => {
           clearAll();

@@ -77,9 +77,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
     def end_headers(self):
+        path = self.path.split("?")[0]
         # index.html must never be stale-cached (hashed assets are immutable enough).
-        if self.path.split("?")[0].endswith(("/", "index.html")):
+        if path.endswith(("/", "index.html")):
             self.send_header("Cache-Control", "no-cache")
+        elif path.startswith("/models/"):
+            # Vision model + index never change between deploys that ship them.
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         # COOP only. COEP (even credentialless) blocked pokemontcg.io card
         # images on the phone's Chrome, so no COEP: images load everywhere,
         # WASM inference simply runs single-threaded where not isolated.
