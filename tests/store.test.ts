@@ -8,6 +8,7 @@ import {
   removeCard,
   replaceAll,
   setCondition,
+  setFinish,
   setQuantity,
 } from "../src/lib/store";
 
@@ -92,5 +93,36 @@ describe("collection store", () => {
   it("rejects files that are not Cardfolio exports", () => {
     expect(() => importJson('{"hello":"world"}')).toThrow();
     expect(() => importJson("not json")).toThrow();
+  });
+
+  it("keeps different finishes as separate entries and merges on setFinish collision", () => {
+    const withFinishes = card("base1-4", {
+      finishes: [
+        { id: "holofoil", label: "Holofoil", usd: 100 },
+        { id: "normal", label: "Normal", usd: 10 },
+      ],
+    });
+    addCard(withFinishes, { finish: "holofoil" });
+    const normal = addCard(withFinishes, { finish: "normal", quantity: 2 });
+    expect(getSnapshot().items).toHaveLength(2);
+
+    setFinish(normal.uid, "holofoil");
+    const { items } = getSnapshot();
+    expect(items).toHaveLength(1);
+    expect(items[0].quantity).toBe(3);
+    expect(items[0].finish).toBe("holofoil");
+  });
+
+  it("does not merge conditions across different finishes", () => {
+    const withFinishes = card("base1-4", {
+      finishes: [
+        { id: "holofoil", label: "Holofoil", usd: 100 },
+        { id: "normal", label: "Normal", usd: 10 },
+      ],
+    });
+    const holo = addCard(withFinishes, { finish: "holofoil" });
+    addCard(withFinishes, { finish: "normal" });
+    setCondition(holo.uid, "LP");
+    expect(getSnapshot().items).toHaveLength(2);
   });
 });

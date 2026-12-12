@@ -31,6 +31,9 @@ export function CandidateRow({
         <span className="cand-meta">
           {card.setName} · {displayNumber(card)}
           {card.rarity ? ` · ${card.rarity}` : ""}
+          {card.finishes && card.finishes.length > 1
+            ? ` · ${card.finishes.map((f) => f.label).join(" / ")}`
+            : ""}
         </span>
         {reason ? <span className="cand-reason">{reason}</span> : null}
       </div>

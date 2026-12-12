@@ -1,4 +1,10 @@
-import type { CardDetail, CardInfo, Price, SetLite } from "../types";
+import type {
+  CardDetail,
+  CardInfo,
+  FinishPrice,
+  Price,
+  SetLite,
+} from "../types";
 
 const BASE = "https://api.pokemontcg.io/v2";
 const API_KEY_STORAGE = "cardfolio.apikey";
@@ -71,22 +77,8 @@ const VARIANT_PREFERENCE = [
 ];
 
 export function priceFromApi(raw: any): Price {
-  const variants: Record<string, any> = raw?.tcgplayer?.prices ?? {};
-  const keys = Object.keys(variants);
-  const ordered = [
-    ...VARIANT_PREFERENCE.filter((k) => keys.includes(k)),
-    ...keys.filter((k) => !VARIANT_PREFERENCE.includes(k)),
-  ];
-
-  let usd: number | undefined;
-  for (const key of ordered) {
-    const v = variants[key] ?? {};
-    const candidate = v.market ?? v.mid ?? v.low;
-    if (typeof candidate === "number" && Number.isFinite(candidate)) {
-      usd = candidate;
-      break;
-    }
-  }
+  const finishes = finishesFromApi(raw);
+  const usd = finishes[0]?.usd;
 
   const cm = raw?.cardmarket?.prices ?? {};
   const eurRaw = cm.trendPrice ?? cm.averageSellPrice ?? cm.lowPrice;
@@ -99,6 +91,46 @@ export function priceFromApi(raw: any): Price {
     eur,
     updatedAt: typeof updatedAt === "string" ? updatedAt : undefined,
   };
+}
+
+const FINISH_LABELS: Record<string, string> = {
+  normal: "Normal",
+  holofoil: "Holofoil",
+  reverseHolofoil: "Reverse Holofoil",
+  "1stEditionNormal": "1st Edition Normal",
+  "1stEditionHolofoil": "1st Edition Holofoil",
+  unlimited: "Unlimited",
+  unlimitedHolofoil: "Unlimited Holofoil",
+};
+
+export function finishLabel(id: string): string {
+  if (FINISH_LABELS[id]) return FINISH_LABELS[id];
+  return id
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+/**
+ * Every TCGplayer finish of this printing with its USD market price,
+ * preferred first (so finishes[0] is the default). Cardmarket publishes a
+ * single trend price per card, so EUR comes from the card-level price.
+ */
+export function finishesFromApi(raw: any): FinishPrice[] {
+  const variants: Record<string, any> = raw?.tcgplayer?.prices ?? {};
+  const keys = Object.keys(variants);
+  const ordered = [
+    ...VARIANT_PREFERENCE.filter((k) => keys.includes(k)),
+    ...keys.filter((k) => !VARIANT_PREFERENCE.includes(k)),
+  ];
+  const out: FinishPrice[] = [];
+  for (const key of ordered) {
+    const v = variants[key] ?? {};
+    const candidate = v.market ?? v.mid ?? v.low;
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      out.push({ id: key, label: finishLabel(key), usd: candidate });
+    }
+  }
+  return out;
 }
 
 export function toCardInfo(raw: any): CardInfo | null {
@@ -118,6 +150,10 @@ export function toCardInfo(raw: any): CardInfo | null {
     imageSmall: String(raw.images.small),
     imageLarge: String(raw.images.large ?? raw.images.small),
     price: priceFromApi(raw),
+    finishes: (() => {
+      const finishes = finishesFromApi(raw);
+      return finishes.length > 0 ? finishes : undefined;
+    })(),
     tcgUrl: raw.tcgplayer?.url,
     cmUrl: raw.cardmarket?.url,
   };

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { priceFromApi, toCardDetail, toCardInfo } from "../src/lib/api";
+import {
+  finishLabel,
+  finishesFromApi,
+  priceFromApi,
+  toCardDetail,
+  toCardInfo,
+} from "../src/lib/api";
 
 const RAW = {
   id: "base1-4",
@@ -107,5 +113,23 @@ describe("toCardDetail", () => {
     const detail = toCardDetail(RAW);
     expect(detail?.hp).toBeUndefined();
     expect(detail?.attacks).toBeUndefined();
+  });
+});
+
+describe("finishesFromApi", () => {
+  it("lists every priced variant, preferred first, with labels", () => {
+    const finishes = finishesFromApi(RAW);
+    expect(finishes).toEqual([
+      { id: "holofoil", label: "Holofoil", usd: 342.5 },
+      { id: "normal", label: "Normal", usd: 120 },
+    ]);
+    expect(finishLabel("reverseHolofoil")).toBe("Reverse Holofoil");
+    expect(finishLabel("1stEditionHolofoil")).toBe("1st Edition Holofoil");
+  });
+
+  it("single-price card carries its finishes onto CardInfo", () => {
+    const card = toCardInfo(RAW);
+    expect(card?.finishes?.[0]?.usd).toBe(342.5);
+    expect(priceFromApi(RAW).usd).toBe(card?.finishes?.[0]?.usd);
   });
 });

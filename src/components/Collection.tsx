@@ -1,6 +1,8 @@
 import type { Currency, OwnedCard } from "../types";
 import {
   displayNumber,
+  effectiveFinish,
+  finishShortLabel,
   money,
   plural,
   priceOf,
@@ -103,12 +105,11 @@ export function Summary({
   for (const item of items) {
     cards += item.quantity;
     if (item.card.setId) sets.add(item.card.setId);
+    const usd = priceOf(item.card, "USD", item.finish);
     if (item.card.price.eur != null)
       valueEur += item.card.price.eur * item.quantity;
-    if (item.card.price.usd != null)
-      valueUsd += item.card.price.usd * item.quantity;
-    if (item.card.price.eur == null && item.card.price.usd == null)
-      unpriced += item.quantity;
+    if (usd != null) valueUsd += usd * item.quantity;
+    if (item.card.price.eur == null && usd == null) unpriced += item.quantity;
   }
 
   const primary = currency === "EUR" ? valueEur : valueUsd;
@@ -176,7 +177,12 @@ export function CardTile({
   currency: Currency;
   onOpen: () => void;
 }) {
-  const price = priceOf(item.card, currency);
+  const price = priceOf(item.card, currency, item.finish);
+  const finish = effectiveFinish(item);
+  const showFinish =
+    finish != null &&
+    finish !== "normal" &&
+    (item.card.finishes?.length ?? 0) > 1;
   return (
     <button
       className="tile"
@@ -190,6 +196,9 @@ export function CardTile({
         ) : null}
         {item.condition !== "NM" ? (
           <span className="tile-cond">{item.condition}</span>
+        ) : null}
+        {showFinish ? (
+          <span className="tile-finish">{finishShortLabel(finish)}</span>
         ) : null}
       </span>
       <span className="tile-name">{item.card.name}</span>

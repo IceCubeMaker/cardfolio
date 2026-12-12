@@ -3,6 +3,7 @@ import type { OwnedCard } from "../src/types";
 import {
   computeTotals,
   money,
+  priceOf,
   relativeTime,
   sortItems,
   splitMoney,
@@ -22,6 +23,7 @@ function owned(
     uid: partial.uid,
     quantity: partial.quantity ?? 1,
     condition: partial.condition ?? "NM",
+    finish: partial.finish,
     addedAt: partial.addedAt ?? "2026-01-01T00:00:00.000Z",
     scanned: false,
     card: {
@@ -33,6 +35,7 @@ function owned(
       imageSmall: "s.png",
       imageLarge: "l.png",
       price: { eur: partial.eur, usd: partial.usd },
+      finishes: partial.card?.finishes,
     },
   };
 }
@@ -138,5 +141,49 @@ describe("sortItems", () => {
       "a",
       "b",
     ]);
+  });
+});
+
+describe("finish-aware pricing", () => {
+  const finishes = [
+    { id: "holofoil", label: "Holofoil", usd: 100 },
+    { id: "normal", label: "Normal", usd: 10 },
+  ];
+
+  it("priceOf picks the selected finish for USD, card price for EUR", () => {
+    const item = owned({
+      uid: "a",
+      name: "Charizard",
+      eur: 90,
+      usd: 100,
+      finish: "normal",
+      card: { finishes } as never,
+    });
+    expect(priceOf(item.card, "USD", item.finish)).toBe(10);
+    expect(priceOf(item.card, "EUR", item.finish)).toBe(90);
+    expect(priceOf(item.card, "USD")).toBe(100);
+  });
+
+  it("totals follow the finish of each entry", () => {
+    const totals = computeTotals([
+      owned({
+        uid: "a",
+        name: "Charizard",
+        eur: 90,
+        usd: 100,
+        quantity: 2,
+        finish: "normal",
+        card: { finishes } as never,
+      }),
+      owned({
+        uid: "b",
+        name: "Charizard",
+        eur: 90,
+        usd: 100,
+        card: { finishes } as never,
+      }),
+    ]);
+    expect(totals.valueUsd).toBe(10 * 2 + 100);
+    expect(totals.valueEur).toBe(90 * 3);
   });
 });

@@ -9,6 +9,14 @@ export interface Price {
   updatedAt?: string;
 }
 
+/** One purchasable finish of a card (TCGplayer variant), with its USD market price. */
+export interface FinishPrice {
+  /** TCGplayer variant key, e.g. "holofoil", "reverseHolofoil", "1stEditionHolofoil". */
+  id: string;
+  label: string;
+  usd?: number;
+}
+
 export interface CardInfo {
   id: string;
   name: string;
@@ -21,6 +29,8 @@ export interface CardInfo {
   imageSmall: string;
   imageLarge: string;
   price: Price;
+  /** Available finishes with USD prices (preferred first). Absent when unpriced. */
+  finishes?: FinishPrice[];
   tcgUrl?: string;
   cmUrl?: string;
 }
@@ -31,6 +41,8 @@ export interface OwnedCard {
   card: CardInfo;
   quantity: number;
   condition: Condition;
+  /** Finish/variant id (see FinishPrice). Undefined = the card's default finish. */
+  finish?: string;
   addedAt: string;
   /** True when the entry came from the camera rather than manual search. */
   scanned: boolean;

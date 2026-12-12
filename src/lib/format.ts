@@ -69,8 +69,45 @@ export function displayNumber(card: CardInfo): string {
 export function priceOf(
   card: CardInfo,
   currency: "EUR" | "USD",
+  finish?: string,
 ): number | undefined {
-  return currency === "EUR" ? card.price.eur : card.price.usd;
+  if (currency === "EUR") return card.price.eur;
+  if (finish) {
+    const match = card.finishes?.find((f) => f.id === finish && f.usd != null);
+    if (match) return match.usd;
+  }
+  return card.price.usd;
+}
+
+/** The finish used when an entry doesn't pin one explicitly (preferred first). */
+export function defaultFinish(card: CardInfo): string | undefined {
+  return card.finishes?.[0]?.id;
+}
+
+export function effectiveFinish(item: {
+  card: CardInfo;
+  finish?: string;
+}): string | undefined {
+  return item.finish ?? defaultFinish(item.card);
+}
+
+export function finishOf(card: CardInfo, finishId: string | undefined) {
+  if (!finishId) return undefined;
+  return card.finishes?.find((f) => f.id === finishId);
+}
+
+const FINISH_SHORT: Record<string, string> = {
+  normal: "Normal",
+  holofoil: "Holo",
+  reverseHolofoil: "Rev Holo",
+  "1stEditionNormal": "1st Ed",
+  "1stEditionHolofoil": "1st Ed Holo",
+  unlimited: "Unlimited",
+  unlimitedHolofoil: "Unlimited Holo",
+};
+
+export function finishShortLabel(finishId: string): string {
+  return FINISH_SHORT[finishId] ?? finishId;
 }
 
 export function computeTotals(items: CollectionState["items"]): Totals {
@@ -84,7 +121,8 @@ export function computeTotals(items: CollectionState["items"]): Totals {
     const qty = Math.max(1, item.quantity);
     cards += qty;
     if (item.card.setId) sets.add(item.card.setId);
-    const { eur, usd } = item.card.price;
+    const eur = item.card.price.eur;
+    const usd = priceOf(item.card, "USD", effectiveFinish(item));
     if (eur != null) valueEur += eur * qty;
     if (usd != null) valueUsd += usd * qty;
     if (eur == null && usd == null) unpriced += qty;
@@ -102,17 +140,16 @@ export function computeTotals(items: CollectionState["items"]): Totals {
   };
 }
 
-export function sortItems<T extends { card: CardInfo; addedAt: string }>(
-  items: T[],
-  sort: "added" | "value" | "name",
-  currency: "EUR" | "USD",
-): T[] {
+export function sortItems<
+  T extends { card: CardInfo; addedAt: string; finish?: string },
+>(items: T[], sort: "added" | "value" | "name", currency: "EUR" | "USD"): T[] {
   const copy = [...items];
   switch (sort) {
     case "value":
       return copy.sort(
         (a, b) =>
-          (priceOf(b.card, currency) ?? 0) - (priceOf(a.card, currency) ?? 0),
+          (priceOf(b.card, currency, b.finish) ?? 0) -
+          (priceOf(a.card, currency, a.finish) ?? 0),
       );
     case "name":
       return copy.sort((a, b) => a.card.name.localeCompare(b.card.name));

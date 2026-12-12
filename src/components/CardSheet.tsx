@@ -4,6 +4,7 @@ import {
   CONDITIONS,
   CONDITION_FACTOR,
   displayNumber,
+  effectiveFinish,
   money,
   priceOf,
   relativeTime,
@@ -16,6 +17,7 @@ export function CardSheet({
   onClose,
   onQuantity,
   onCondition,
+  onFinish,
   onRemove,
 }: {
   item: OwnedCard;
@@ -23,12 +25,14 @@ export function CardSheet({
   onClose: () => void;
   onQuantity: (quantity: number) => void;
   onCondition: (condition: Condition) => void;
+  onFinish: (finish: string) => void;
   onRemove: () => void;
 }) {
   const card = item.card;
-  const price = priceOf(card, currency);
+  const finish = effectiveFinish(item);
+  const price = priceOf(card, currency, finish);
   const otherCurrency: Currency = currency === "EUR" ? "USD" : "EUR";
-  const otherPrice = priceOf(card, otherCurrency);
+  const otherPrice = priceOf(card, otherCurrency, finish);
   const condition =
     CONDITIONS.find((c) => c.value === item.condition) ?? CONDITIONS[0];
   const adjusted =
@@ -136,6 +140,31 @@ export function CardSheet({
               ))}
             </select>
           </div>
+
+          {card.finishes && card.finishes.length > 0 ? (
+            <div className="sheet-row">
+              <label className="field-label" htmlFor="finish-select">
+                Finish
+              </label>
+              <select
+                id="finish-select"
+                value={finish ?? ""}
+                onChange={(event) => onFinish(event.target.value)}
+              >
+                {card.finishes.map((option) => {
+                  const optionPrice = priceOf(card, currency, option.id);
+                  return (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                      {optionPrice != null
+                        ? ` · ${money(optionPrice, currency)}`
+                        : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          ) : null}
 
           <p className="est">
             {condition.note}. Estimated value for this condition:{" "}

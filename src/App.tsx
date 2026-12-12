@@ -8,6 +8,7 @@ import {
   findEntry,
   removeCard,
   setCondition,
+  setFinish,
   setQuantity,
   useCollection,
 } from "./lib/store";
@@ -312,6 +313,7 @@ export default function App() {
           onCondition={(condition: Condition) =>
             setCondition(detailItem.uid, condition)
           }
+          onFinish={(finish: string) => setFinish(detailItem.uid, finish)}
           onRemove={() => {
             removeCard(detailItem.uid);
             setDetailUid(null);

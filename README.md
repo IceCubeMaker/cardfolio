@@ -16,7 +16,9 @@ server: your collection lives in local storage and can be exported as JSON.
   the right printing first; the name is editable before searching.
 - **Prices in EUR and USD** — Cardmarket trend price and TCGplayer market price per card, with a
   collection total in both currencies.
-- **Condition and quantity** — track Near Mint through Damaged and the number of copies.
+- **Condition, finish and quantity** — track Near Mint through Damaged, the finish (Normal,
+  Holofoil, Reverse Holofoil, 1st Edition… — USD prices follow the finish, since TCGplayer prices
+  them separately), and the number of copies.
 - **Refresh prices** — re-prices the whole collection in batched API calls.
 - **Export / import** — a plain JSON backup you own.
 - **Installable** — a web app manifest means "Add to home screen" gives it an app icon.

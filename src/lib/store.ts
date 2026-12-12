@@ -76,23 +76,42 @@ export function newUid(): string {
   return `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function finishKeyOf(item: OwnedCard): string {
+  return item.finish ?? item.card.finishes?.[0]?.id ?? "";
+}
+
 export function findEntry(
   cardId: string,
   condition: Condition,
+  finish?: string,
 ): OwnedCard | undefined {
   return state.items.find(
-    (item) => item.card.id === cardId && item.condition === condition,
+    (item) =>
+      item.card.id === cardId &&
+      item.condition === condition &&
+      (finish === undefined || finishKeyOf(item) === finish),
   );
 }
 
 export function addCard(
   card: CardInfo,
-  opts: { quantity?: number; condition?: Condition; scanned?: boolean } = {},
+  opts: {
+    quantity?: number;
+    condition?: Condition;
+    finish?: string;
+    scanned?: boolean;
+  } = {},
 ): OwnedCard {
   const quantity = Math.max(1, Math.round(opts.quantity ?? 1));
   const condition = opts.condition ?? "NM";
+  const finishKey = opts.finish ?? card.finishes?.[0]?.id ?? "";
 
-  const existing = findEntry(card.id, condition);
+  const existing = state.items.find(
+    (item) =>
+      item.card.id === card.id &&
+      item.condition === condition &&
+      finishKeyOf(item) === finishKey,
+  );
   if (existing) {
     const items = state.items.map((item) =>
       item.uid === existing.uid
@@ -112,6 +131,7 @@ export function addCard(
     card,
     quantity,
     condition,
+    finish: opts.finish,
     addedAt: new Date().toISOString(),
     scanned: Boolean(opts.scanned),
   };
@@ -129,6 +149,10 @@ function mergeCard(oldCard: CardInfo, fresh: CardInfo): CardInfo {
       eur: fresh.price.eur ?? oldCard.price.eur,
       updatedAt: fresh.price.updatedAt ?? oldCard.price.updatedAt,
     },
+    finishes:
+      fresh.finishes && fresh.finishes.length > 0
+        ? fresh.finishes
+        : oldCard.finishes,
   };
 }
 
@@ -153,7 +177,8 @@ export function setCondition(uid: string, condition: Condition): void {
     (item) =>
       item.uid !== uid &&
       item.card.id === entry.card.id &&
-      item.condition === condition,
+      item.condition === condition &&
+      finishKeyOf(item) === finishKeyOf(entry),
   );
   if (clash) {
     // Merge instead of creating two identical entries.
@@ -171,6 +196,36 @@ export function setCondition(uid: string, condition: Condition): void {
     ...state,
     items: state.items.map((item) =>
       item.uid === uid ? { ...item, condition } : item,
+    ),
+  });
+}
+
+export function setFinish(uid: string, finish: string): void {
+  const entry = state.items.find((item) => item.uid === uid);
+  if (!entry) return;
+  const clash = state.items.find(
+    (item) =>
+      item.uid !== uid &&
+      item.card.id === entry.card.id &&
+      item.condition === entry.condition &&
+      finishKeyOf(item) === finish,
+  );
+  if (clash) {
+    // Merge instead of creating two identical entries.
+    const items = state.items
+      .map((item) =>
+        item.uid === clash.uid
+          ? { ...item, quantity: item.quantity + entry.quantity }
+          : item,
+      )
+      .filter((item) => item.uid !== uid);
+    commit({ ...state, items });
+    return;
+  }
+  commit({
+    ...state,
+    items: state.items.map((item) =>
+      item.uid === uid ? { ...item, finish } : item,
     ),
   });
 }

@@ -26,12 +26,20 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/base1-4",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base1-4"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base1-4",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 954.65
+        }
+      ]
     },
     "quantity": 1,
     "condition": "NM",
     "addedAt": "2026-12-10T14:00:00Z",
-    "scanned": false
+    "scanned": false,
+    "finish": "holofoil"
   },
   {
     "uid": "demo-2",
@@ -52,12 +60,20 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/base1-58",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base1-58"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base1-58",
+      "finishes": [
+        {
+          "id": "normal",
+          "label": "Normal",
+          "usd": 10.56
+        }
+      ]
     },
     "quantity": 3,
     "condition": "NM",
     "addedAt": "2026-12-07T09:00:00Z",
-    "scanned": true
+    "scanned": true,
+    "finish": "normal"
   },
   {
     "uid": "demo-3",
@@ -78,7 +94,14 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/base1-10",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base1-10"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base1-10",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 86.16
+        }
+      ]
     },
     "quantity": 1,
     "condition": "LP",
@@ -104,7 +127,19 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/base3-5",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base3-5"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/base3-5",
+      "finishes": [
+        {
+          "id": "1stEditionHolofoil",
+          "label": "1st Edition Holofoil",
+          "usd": 725.0
+        },
+        {
+          "id": "unlimitedHolofoil",
+          "label": "Unlimited Holofoil",
+          "usd": 223.38
+        }
+      ]
     },
     "quantity": 1,
     "condition": "NM",
@@ -130,7 +165,19 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/gym1-14",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/gym1-14"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/gym1-14",
+      "finishes": [
+        {
+          "id": "1stEditionHolofoil",
+          "label": "1st Edition Holofoil",
+          "usd": 549.5
+        },
+        {
+          "id": "unlimitedHolofoil",
+          "label": "Unlimited Holofoil",
+          "usd": 505.36
+        }
+      ]
     },
     "quantity": 1,
     "condition": "MP",
@@ -156,12 +203,25 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/xy12-11",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/xy12-11"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/xy12-11",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 98.62
+        },
+        {
+          "id": "reverseHolofoil",
+          "label": "Reverse Holofoil",
+          "usd": 94.85
+        }
+      ]
     },
     "quantity": 2,
     "condition": "NM",
     "addedAt": "2026-11-24T13:00:00Z",
-    "scanned": true
+    "scanned": true,
+    "finish": "holofoil"
   },
   {
     "uid": "demo-7",
@@ -182,7 +242,14 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/sm35-78",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/sm35-78"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/sm35-78",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 828.69
+        }
+      ]
     },
     "quantity": 1,
     "condition": "NM",
@@ -208,7 +275,14 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/swsh35-79",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/swsh35-79"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/swsh35-79",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 257.47
+        }
+      ]
     },
     "quantity": 1,
     "condition": "NM",
@@ -234,7 +308,14 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/swsh8-271",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/swsh8-271"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/swsh8-271",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 1027.32
+        }
+      ]
     },
     "quantity": 1,
     "condition": "NM",
@@ -260,7 +341,14 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/basep-24",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/basep-24"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/basep-24",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 494.36
+        }
+      ]
     },
     "quantity": 1,
     "condition": "LP",
@@ -286,7 +374,19 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/pop5-12",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/pop5-12"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/pop5-12",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 313.23
+        },
+        {
+          "id": "normal",
+          "label": "Normal",
+          "usd": 69.59
+        }
+      ]
     },
     "quantity": 2,
     "condition": "NM",
@@ -312,14 +412,22 @@ const DEMO_CARDS: OwnedCard[] = [
         "updatedAt": "2026/10/15"
       },
       "tcgUrl": "https://prices.pokemontcg.io/tcgplayer/sm9-165",
-      "cmUrl": "https://prices.pokemontcg.io/cardmarket/sm9-165"
+      "cmUrl": "https://prices.pokemontcg.io/cardmarket/sm9-165",
+      "finishes": [
+        {
+          "id": "holofoil",
+          "label": "Holofoil",
+          "usd": 2155.56
+        }
+      ]
     },
     "quantity": 1,
     "condition": "NM",
     "addedAt": "2026-11-05T07:00:00Z",
     "scanned": true
   }
-];
+]
+;
 
 export function seedDemo(): void {
   replaceAll(
