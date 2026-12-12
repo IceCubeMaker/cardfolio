@@ -162,3 +162,17 @@ export function sortItems<
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
+
+/** Prices auto-refresh when older than this (12 h by default). */
+export const PRICE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+export function pricesStale(
+  updatedAt: string | null | undefined,
+  now: number,
+  maxAgeMs: number = PRICE_MAX_AGE_MS,
+): boolean {
+  if (!updatedAt) return true;
+  const then = new Date(updatedAt).getTime();
+  if (Number.isNaN(then)) return true;
+  return now - then > maxAgeMs;
+}

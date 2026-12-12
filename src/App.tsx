@@ -13,7 +13,7 @@ import {
   setQuantity,
   useCollection,
 } from "./lib/store";
-import { money, plural, sortItems } from "./lib/format";
+import { money, plural, pricesStale, sortItems } from "./lib/format";
 import { CardTile, EmptyCollection, Summary } from "./components/Collection";
 import { Scan } from "./components/Scan";
 import { SearchModal } from "./components/SearchModal";
@@ -67,6 +67,12 @@ export default function App() {
   // Backfill finish data on entries saved before finish pricing existed,
   // so every card gets its Finish picker. Runs once per load, silently.
   const backfilledRef = useRef(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const pricesUpdatedAtRef = useRef(pricesUpdatedAt);
+  pricesUpdatedAtRef.current = pricesUpdatedAt;
+  const refreshInFlightRef = useRef(false);
+  const lastAutoRefreshRef = useRef(0);
   useEffect(() => {
     if (backfilledRef.current) return;
     backfilledRef.current = true;
@@ -131,23 +137,55 @@ export default function App() {
     [notify],
   );
 
-  const refreshPrices = useCallback(async () => {
-    if (items.length === 0 || refreshing) return;
-    setRefreshing(true);
-    try {
-      const fresh = await fetchCardsByIds(items.map((item) => item.card.id));
-      const updated = applyPrices(fresh);
-      notify(
-        updated > 0
-          ? `Prices refreshed for ${plural(updated, "entry", "entries")}`
-          : "No fresh prices available right now",
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "Could not refresh prices");
-    } finally {
-      setRefreshing(false);
-    }
-  }, [items, notify, refreshing]);
+  const refreshPrices = useCallback(
+    async (announce = true) => {
+      if (itemsRef.current.length === 0 || refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      setRefreshing(true);
+      try {
+        const fresh = await fetchCardsByIds(
+          itemsRef.current.map((item) => item.card.id),
+        );
+        const updated = applyPrices(fresh);
+        if (announce) {
+          notify(
+            updated > 0
+              ? `Prices refreshed for ${plural(updated, "entry", "entries")}`
+              : "No fresh prices available right now",
+          );
+        }
+      } catch (err) {
+        if (announce) {
+          notify(
+            err instanceof Error ? err.message : "Could not refresh prices",
+          );
+        }
+      } finally {
+        refreshInFlightRef.current = false;
+        setRefreshing(false);
+        lastAutoRefreshRef.current = Date.now();
+      }
+    },
+    [notify],
+  );
+
+  // Keep prices fresh without being asked: on load and whenever the tab
+  // becomes visible again, if the last refresh is stale. Failed attempts
+  // retry at most once an hour; the manual button still works any time.
+  useEffect(() => {
+    const maybeAutoRefresh = () => {
+      if (Date.now() - lastAutoRefreshRef.current < 60 * 60 * 1000) return;
+      if (!pricesStale(pricesUpdatedAtRef.current, Date.now())) return;
+      void refreshPrices(false);
+    };
+    maybeAutoRefresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") maybeAutoRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

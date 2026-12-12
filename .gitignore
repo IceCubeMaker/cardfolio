@@ -11,3 +11,5 @@ npm-debug.log*
 # throwaway screenshots
 shots/
 *.bak
+# pretrained vision model + embedding index (hosted on franz2, not in git)
+models/

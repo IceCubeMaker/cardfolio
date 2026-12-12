@@ -18,6 +18,11 @@ echo "Copying build + server to $HOST:$REMOTE_DIR ..."
 ssh "$HOST" "mkdir -p $REMOTE_DIR/dist $REMOTE_DIR/AGENTS.md.dir 2>/dev/null; true"
 rsync -az --delete dist/ "$HOST:$REMOTE_DIR/dist/"
 rsync -az deploy/server.py deploy/cardfolio.service "$HOST:$REMOTE_DIR/"
+# Pretrained vision model + embedding index (gitignored, hosted only here).
+if [ -d models ]; then
+  echo "Copying embedding model/index ..."
+  rsync -az models/ "$HOST:$REMOTE_DIR/dist/models/"
+fi
 
 echo "Installing systemd user unit ..."
 ssh "$HOST" 'mkdir -p ~/.config/systemd/user && cp ~/cardfolio/cardfolio.service ~/.config/systemd/user/cardfolio.service && systemctl --user daemon-reload && systemctl --user enable --now cardfolio.service && systemctl --user restart cardfolio.service'

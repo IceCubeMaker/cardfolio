@@ -8,6 +8,7 @@ import {
 import { rankCandidates, type MatchCandidate } from "../lib/match";
 import {
   addObservation,
+  canonicalizeName,
   emptyEvidence,
   isDecided,
   progressHint,
@@ -17,6 +18,14 @@ import {
   type Evidence,
   type ScoredCandidate,
 } from "../lib/identify";
+import {
+  calibrateCosine,
+  candidateCosines,
+  embedCanvas,
+  prewarmEmbeddings,
+  readyEmbeddings,
+  searchIndex,
+} from "../lib/embed";
 import {
   candidateFeatures,
   featuresFromCanvas,
@@ -175,6 +184,7 @@ export function Scan({
         setPhase("live");
         // Fetch the OCR engine while the user lines up the first card.
         prewarmOcr(() => undefined);
+        prewarmEmbeddings();
         // Set names let the identifier recognise set logos in OCR text.
         void getSetNames().then((sets) => {
           setsRef.current = sets;
@@ -277,8 +287,29 @@ export function Scan({
       );
       if (tokenRef.current !== token) return;
 
-      evidenceRef.current = addObservation(evidenceRef.current, observation);
-      const summary = summarizeEvidence(evidenceRef.current);
+      // No readable name? Ask the embedding index (nearest neighbour).
+      let workingObs = observation;
+      let photoVec: Float32Array | null = null;
+      if (!workingObs.name) {
+        try {
+          const ready = await readyEmbeddings(2000);
+          if (ready) {
+            photoVec = await embedCanvas(canvas, ready.session);
+            if (photoVec && tokenRef.current === token) {
+              const hits = searchIndex(photoVec, ready.index, 1);
+              if (hits[0] && hits[0].score >= 0.8) {
+                workingObs = { ...workingObs, name: hits[0].name };
+              }
+            }
+          }
+        } catch {
+          /* embedding seed is a bonus */
+        }
+        if (tokenRef.current !== token) return;
+      }
+
+      evidenceRef.current = addObservation(evidenceRef.current, workingObs);
+      let summary = summarizeEvidence(evidenceRef.current);
       const nameVote = topVote(evidenceRef.current.names);
 
       // (Re)fetch the candidate pool when the leading name changes.
@@ -298,27 +329,62 @@ export function Scan({
         }
       }
 
+      // From here on the evidence only speaks in real database names.
+      if (poolRef.current) {
+        evidenceRef.current = canonicalizeName(
+          evidenceRef.current,
+          poolRef.current,
+        );
+        summary = summarizeEvidence(evidenceRef.current);
+      }
+
       let scored: ScoredCandidate[] | null = poolRef.current
         ? scoreCandidates(poolRef.current, evidenceRef.current)
         : null;
 
-      // Artwork pass: compare this frame's art window against the leading
-      // candidates' printed art — decisive between alternate arts.
+      // Artwork pass: embedding similarity first (pretrained index),
+      // perceptual-hash matching as fallback — decisive between arts.
       if (scored && poolRef.current && !isDecided(scored)) {
         try {
           const leaders = scored
             .filter((c) => !c.eliminated)
             .slice(0, 12)
             .map((c) => c.card);
-          const photo = featuresFromCanvas(canvas);
-          if (photo && leaders.length > 1) {
-            const feats = await candidateFeatures(
-              leaders,
-              visualCacheRef.current,
-            );
+          if (leaders.length > 1) {
+            let visual: Map<string, number> | null = null;
+            try {
+              const ready = await readyEmbeddings(2000);
+              if (ready) {
+                photoVec ??= await embedCanvas(canvas, ready.session);
+                if (photoVec) {
+                  const cos = candidateCosines(
+                    photoVec,
+                    leaders.map((c) => c.id),
+                    ready.index,
+                  );
+                  if (cos.size > 0) {
+                    visual = new Map(
+                      [...cos].map(([id, v]) => [id, calibrateCosine(v)]),
+                    );
+                  }
+                }
+              }
+            } catch {
+              /* fall through to hash matching */
+            }
             if (tokenRef.current !== token) return;
-            const visual = scoreAgainst(photo, feats);
-            if (visual.size > 0) {
+            if (!visual) {
+              const photo = featuresFromCanvas(canvas);
+              if (photo) {
+                const feats = await candidateFeatures(
+                  leaders,
+                  visualCacheRef.current,
+                );
+                if (tokenRef.current !== token) return;
+                visual = scoreAgainst(photo, feats);
+              }
+            }
+            if (visual && visual.size > 0) {
               scored = scoreCandidates(
                 poolRef.current,
                 evidenceRef.current,
@@ -435,17 +501,43 @@ export function Scan({
         }
         if (tokenRef.current !== token) return;
 
-        // Artwork rerank: same-art candidates outrank alternate arts.
+        // Artwork rerank: embeddings first, perceptual hash as fallback.
         let ranked = found;
         try {
-          const photo = featuresFromCanvas(canvas);
-          if (photo && found.length > 1) {
-            const feats = await candidateFeatures(
-              found.slice(0, 12).map((c) => c.card),
-              visualCacheRef.current,
-            );
-            if (tokenRef.current !== token) return;
-            const visual = scoreAgainst(photo, feats);
+          let visual: Map<string, number> | null = null;
+          try {
+            const ready = await readyEmbeddings(2500);
+            if (ready && found.length > 1) {
+              const vec = await embedCanvas(canvas, ready.session);
+              if (vec) {
+                const cos = candidateCosines(
+                  vec,
+                  found.slice(0, 12).map((c) => c.card.id),
+                  ready.index,
+                );
+                if (cos.size > 0) {
+                  visual = new Map(
+                    [...cos].map(([id, v]) => [id, calibrateCosine(v)]),
+                  );
+                }
+              }
+            }
+          } catch {
+            /* fall through to hash matching */
+          }
+          if (tokenRef.current !== token) return;
+          if (!visual) {
+            const photo = featuresFromCanvas(canvas);
+            if (photo && found.length > 1) {
+              const feats = await candidateFeatures(
+                found.slice(0, 12).map((c) => c.card),
+                visualCacheRef.current,
+              );
+              if (tokenRef.current !== token) return;
+              visual = scoreAgainst(photo, feats);
+            }
+          }
+          if (visual && visual.size > 0) {
             ranked = found
               .map((candidate) => {
                 const v = visual.get(candidate.card.id);

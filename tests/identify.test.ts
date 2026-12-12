@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CardDetail, Observation } from "../src/types";
 import {
   addObservation,
+  canonicalizeName,
   emptyEvidence,
   isDecided,
   nameSimilarity,
@@ -180,6 +181,30 @@ describe("progressHint", () => {
 
   it("says looking when nothing has been seen", () => {
     expect(progressHint(emptyEvidence(), null)).toBe("Looking for a card…");
+  });
+});
+
+describe("canonicalizeName", () => {
+  it("snaps a misread OCR name to the real database spelling", () => {
+    const evidence = evidenceFrom({ name: "Archseops" }, { name: "Archseops" });
+    const snapped = canonicalizeName(evidence, [a, b]);
+    expect(summarizeEvidence(snapped).name).toBe("Archeops");
+    expect(snapped.names["Archseops"]).toBeUndefined();
+    expect(snapped.names["Archeops"]).toBe(2);
+  });
+
+  it("leaves names alone when nothing in the pool is close", () => {
+    const evidence = evidenceFrom({ name: "Zzzqqqmon" });
+    const snapped = canonicalizeName(evidence, [a, b]);
+    expect(summarizeEvidence(snapped).name).toBe("Zzzqqqmon");
+  });
+
+  it("progress hint never narrates an unverified raw OCR name", () => {
+    const evidence = evidenceFrom({ name: "Archseops", hp: 150 });
+    const scored = scoreCandidates([a, b], evidence);
+    const hint = progressHint(evidence, scored);
+    expect(hint).not.toContain("Archseops");
+    expect(hint).toContain("Archeops");
   });
 });
 

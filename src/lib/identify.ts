@@ -350,6 +350,29 @@ export function isDecided(scored: ScoredCandidate[]): boolean {
   return top.score >= 85 && top.score - second.score >= 25;
 }
 
+/**
+ * Snaps the leading raw OCR name to the canonical database spelling when
+ * the pool contains a close-enough real card name. The evidence then only
+ * ever speaks in names that actually exist in the database.
+ */
+export function canonicalizeName(
+  evidence: Evidence,
+  pool: CardDetail[],
+): Evidence {
+  const top = topVote(evidence.names);
+  if (!top) return evidence;
+  let best: { name: string; sim: number } | null = null;
+  for (const card of pool) {
+    const sim = nameSimilarity(top.key, card.name);
+    if (!best || sim > best.sim) best = { name: card.name, sim };
+  }
+  if (!best || best.sim < 0.8 || best.name === top.key) return evidence;
+  const names = { ...evidence.names };
+  delete names[top.key];
+  names[best.name] = (names[best.name] ?? 0) + top.votes;
+  return { ...evidence, names };
+}
+
 /** One-line progress narration for the live chip / status area. */
 export function progressHint(
   evidence: Evidence,
@@ -357,7 +380,13 @@ export function progressHint(
 ): string {
   const seen = summarizeEvidence(evidence);
   const parts: string[] = [];
-  if (seen.name) parts.push(`name “${seen.name}”`);
+  // Only narrate a name that exists in the database (i.e. in the pool).
+  if (seen.name && scored) {
+    const verified = scored.find(
+      (c) => nameSimilarity(seen.name as string, c.card.name) >= 0.85,
+    );
+    if (verified) parts.push(`name “${verified.card.name}”`);
+  }
   if (seen.setName) parts.push(seen.setName);
   if (seen.number) parts.push(`№ ${seen.number}`);
   else if (seen.numberPrefix) parts.push(`№ ${seen.numberPrefix}…`);

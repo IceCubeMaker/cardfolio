@@ -4,6 +4,7 @@ import {
   computeTotals,
   money,
   priceOf,
+  pricesStale,
   relativeTime,
   sortItems,
   splitMoney,
@@ -87,6 +88,24 @@ describe("money formatting", () => {
       main: "€8,069",
       cents: ".83",
     });
+  });
+});
+
+describe("pricesStale", () => {
+  const now = new Date("2026-12-12T12:00:00.000Z").getTime();
+  const hoursAgo = (h: number) => new Date(now - h * 3600_000).toISOString();
+
+  it("is stale when never refreshed or older than the max age", () => {
+    expect(pricesStale(null, now)).toBe(true);
+    expect(pricesStale(undefined, now)).toBe(true);
+    expect(pricesStale("not-a-date", now)).toBe(true);
+    expect(pricesStale(hoursAgo(13), now)).toBe(true);
+  });
+
+  it("is fresh inside the window", () => {
+    expect(pricesStale(hoursAgo(1), now)).toBe(false);
+    expect(pricesStale(hoursAgo(11), now)).toBe(false);
+    expect(pricesStale(hoursAgo(24), now, 48 * 3600_000)).toBe(false);
   });
 });
 
