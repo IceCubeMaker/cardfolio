@@ -133,6 +133,7 @@ export function Scan({
   const tokenRef = useRef(0);
   const lastSigRef = useRef<Float32Array | null>(null);
   const lastAttemptRef = useRef(0);
+  const lastAttemptSigRef = useRef<Float32Array | null>(null);
   const lastKeyRef = useRef("");
   const lookupCacheRef = useRef(new Map<string, MatchCandidate[]>());
   const evidenceRef = useRef<Evidence>(emptyEvidence());
@@ -269,7 +270,7 @@ export function Scan({
 
   /**
    * Runs the multi-region OCR + lookup pipeline on one crop.
-   * Manual (shutter/upload): always lands on the results panel.
+   * Manual (upload): always lands on the results panel.
    * Auto (live loop): only locks in when a candidate matches confidently;
    * otherwise it just updates the live "detected" chip and keeps watching.
    */
@@ -588,13 +589,11 @@ export function Scan({
     [autoObserve, lookup],
   );
 
-  const capture = useCallback(async () => {
-    const canvas = grabGuideCanvas();
-    if (canvas) await performScan(canvas, true);
-  }, [grabGuideCanvas, performScan]);
-
-  // Continuous auto-scan: while live, watch the guide frame; whenever it
-  // settles (or a few seconds pass), run one OCR attempt. No shutter tap.
+  // Fully automatic capture: the app itself takes the pictures. While
+  // live, it grabs a frame whenever the view changes (you're moving a
+  // card into frame, panning across it) or periodically while holding
+  // still, feeds every picture through OCR + embeddings, and accumulates
+  // the evidence until the printing is certain. There is no shutter.
   useEffect(() => {
     if (phase !== "live" || !autoScan) return;
     let cancelled = false;
@@ -605,20 +604,21 @@ export function Scan({
       const canvas = grabGuideCanvas();
       if (canvas) {
         const sig = frameSignature(canvas);
-        const prev = lastSigRef.current;
         lastSigRef.current = sig;
-        const stable = prev ? meanAbsDiff(prev, sig) < 7 : false;
         const now = Date.now();
-        const due =
-          (stable && now - lastAttemptRef.current >= 1200) ||
-          now - lastAttemptRef.current > 5000;
+        const sinceLast = now - lastAttemptRef.current;
+        const changed = lastAttemptSigRef.current
+          ? meanAbsDiff(lastAttemptSigRef.current, sig) > 2.5
+          : true;
+        const due = sinceLast >= 1800 && (changed || sinceLast > 4500);
         if (due && !busyRef.current) {
           lastAttemptRef.current = now;
+          lastAttemptSigRef.current = sig;
           setScanning(true);
           try {
             await performScan(canvas, false);
           } catch {
-            /* a failed auto attempt just retries on the next tick */
+            /* a failed attempt just retries on the next tick */
           }
           setScanning(false);
           if (cancelled) return;
@@ -649,6 +649,7 @@ export function Scan({
     });
     setLiveGuess(null);
     lastSigRef.current = null;
+    lastAttemptSigRef.current = null;
   }, []);
 
   const toggleTorch = useCallback(async () => {
@@ -716,6 +717,7 @@ export function Scan({
     tokenRef.current += 1;
     lastKeyRef.current = "";
     lastSigRef.current = null;
+    lastAttemptSigRef.current = null;
     evidenceRef.current = emptyEvidence();
     poolRef.current = null;
     poolNameRef.current = "";
@@ -766,8 +768,8 @@ export function Scan({
                 {scanning
                   ? "Reading…"
                   : autoScan
-                    ? "Hold the card still"
-                    : "Place the card inside"}
+                    ? "Show the card"
+                    : "Turn on Auto-scan"}
               </span>
             </div>
           ) : null}
@@ -819,20 +821,11 @@ export function Scan({
         </div>
 
         <div className="stage-actions">
-          {!preview ? (
-            <button
-              className="shutter"
-              onClick={() => void capture()}
-              disabled={phase !== "live"}
-              aria-label="Capture card"
-            >
-              <span />
-            </button>
-          ) : (
+          {preview ? (
             <button className="btn ghost sm" onClick={reset}>
               <Icon name="refresh" size={15} /> Scan another
             </button>
-          )}
+          ) : null}
 
           <button
             type="button"
@@ -874,8 +867,8 @@ export function Scan({
             {preview
               ? "Check the match on the right, then add it."
               : autoScan
-                ? "Just hold the card in frame — it scans itself. The shutter still works for an instant capture."
-                : "Fill the frame with the card front, then tap the shutter. Glare is the main reason a scan fails."}
+                ? "Just hold the card in frame — pictures are taken automatically, no button to press."
+                : "Turn on Auto-scan to capture automatically. Glare is the main reason a scan fails."}
           </p>
         </div>
       </div>
@@ -1008,11 +1001,12 @@ export function Scan({
               <li>
                 <span className="step-n">2</span>
                 <div>
-                  <strong>Hold it still</strong>
+                  <strong>Just hold it up</strong>
                   <p>
-                    Auto-scan reads the card the moment it settles in frame — no
-                    shutter tap needed. The first scan downloads the OCR engine,
-                    so it takes a moment.
+                    The app takes pictures on its own while you scan — pan
+                    across the card and it gathers the name, set, number and
+                    artwork by itself. The first scan downloads the OCR and
+                    vision models, so it takes a moment.
                   </p>
                 </div>
               </li>
