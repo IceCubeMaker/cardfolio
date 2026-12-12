@@ -42,12 +42,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # index.html must never be stale-cached (hashed assets are immutable enough).
         if self.path.split("?")[0].endswith(("/", "index.html")):
             self.send_header("Cache-Control", "no-cache")
-        # Cross-origin isolation unlocks SharedArrayBuffer -> multi-threaded
-        # WASM (ONNX Runtime + Tesseract run several times faster).
-        # "credentialless" (not require-corp) so plain <img> card art from
-        # pokemontcg.io keeps loading without CORP headers.
+        # COOP only. COEP (even credentialless) blocked pokemontcg.io card
+        # images on the phone's Chrome, so no COEP: images load everywhere,
+        # WASM inference simply runs single-threaded where not isolated.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         super().end_headers()
 
 
