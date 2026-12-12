@@ -12,6 +12,7 @@ import {
   canonicalizeName,
   emptyEvidence,
   isDecided,
+  presentationTop,
   progressHint,
   scoreCandidates,
   summarizeEvidence,
@@ -144,6 +145,7 @@ export function Scan({
   const visualCacheRef = useRef(new Map<string, VisualFeatures>());
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
+  const modelChipShownRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -266,7 +268,7 @@ export function Scan({
     };
 
     try {
-      return cropToCanvas(video, rect);
+      return cropToCanvas(video, rect, 900);
     } catch {
       return null;
     }
@@ -285,6 +287,16 @@ export function Scan({
    */
   const autoObserve = useCallback(
     async (canvas: HTMLCanvasElement, token: number) => {
+      // Start OCR right away, in parallel with the embedding pass below
+      // (different worker threads). If embeddings present results first,
+      // the OCR result is simply ignored via the token check.
+      const ocrPromise = observeCanvas(
+        canvas,
+        () => undefined,
+        setsRef.current,
+      );
+      void ocrPromise.catch(() => undefined);
+
       // Embedding pass first: track each candidate's BEST cosine across
       // recent frames — semi-OK pictures add up instead of waiting for
       // one perfect shot. Present the top-3 as soon as the accumulated
@@ -315,9 +327,9 @@ export function Scan({
             const topNow = hits[0];
             if (
               best[0] &&
-              best[0].score >= 0.68 &&
+              best[0].score >= 0.62 &&
               topNow &&
-              topNow.score >= 0.6 &&
+              topNow.score >= 0.55 &&
               best[0].id === topNow.id
             ) {
               const fresh = await fetchCardsByIds(best.map((h) => h.id));
@@ -364,11 +376,7 @@ export function Scan({
         if (tokenRef.current !== token) return;
       }
 
-      const { guess: parsed, observation } = await observeCanvas(
-        canvas,
-        () => undefined,
-        setsRef.current,
-      );
+      const { guess: parsed, observation } = await ocrPromise;
       if (tokenRef.current !== token) return;
 
       // No readable name? Ask the embedding index (nearest neighbour).
@@ -533,8 +541,9 @@ export function Scan({
 
       const hint = progressHint(evidenceRef.current, scored);
 
-      if (scored && isDecided(scored)) {
-        const top = scored.find((c) => !c.eliminated);
+      const presentTop = scored ? presentationTop(scored) : null;
+      if (scored && presentTop) {
+        const top = presentTop;
         if (top) {
           const lockedGuess: ScanGuess = {
             name: top.card.name,
@@ -769,6 +778,18 @@ export function Scan({
       if (canvas) {
         const sig = frameSignature(canvas);
         lastSigRef.current = sig;
+        if (!peekReadyEmbeddings()) {
+          if (!modelChipShownRef.current) {
+            modelChipShownRef.current = true;
+            setLiveGuess({
+              name: "",
+              matched: false,
+              info: "Loading vision model…",
+            });
+          }
+        } else {
+          modelChipShownRef.current = false;
+        }
         const now = Date.now();
         const sinceLast = now - lastAttemptRef.current;
         const due = sinceLast >= 700;

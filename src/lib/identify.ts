@@ -507,6 +507,25 @@ export function canonicalizeName(
   return { ...evidence, names };
 }
 
+/**
+ * The candidate to present to the user *now* — either because the evidence
+ * decided the printing, or because the leader is strong enough that showing
+ * the shortlist immediately (for the user to confirm) beats staying silent
+ * while more frames accumulate.
+ */
+export function presentationTop(
+  scored: ScoredCandidate[],
+): ScoredCandidate | null {
+  const alive = scored.filter((c) => !c.eliminated);
+  const top = alive[0];
+  if (!top) return null;
+  if (isDecided(scored)) return top;
+  const second = alive[1];
+  if (top.score >= 70 && (!second || top.score - second.score >= 10))
+    return top;
+  return null;
+}
+
 /** One-line progress narration for the live chip / status area. */
 export function progressHint(
   evidence: Evidence,

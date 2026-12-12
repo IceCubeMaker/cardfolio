@@ -6,6 +6,7 @@ import {
   emptyEvidence,
   isDecided,
   nameSimilarity,
+  presentationTop,
   progressHint,
   scoreCandidates,
   summarizeEvidence,
@@ -251,6 +252,39 @@ describe("extended signals", () => {
     );
     expect(scored.find((s) => s.card.id === "f")?.reasons).toContain("Fire");
     expect(scored[0].card.id).toBe("f");
+  });
+});
+
+describe("presentationTop", () => {
+  it("presents a strong leader with a clear margin even before full decision", () => {
+    const scored = scoreCandidates(
+      [a, b],
+      evidenceFrom({
+        name: "Archeops",
+        setId: "swsh12",
+        setName: "Silver Tempest",
+      }),
+    );
+    // a: name 50 + set 30 = 80; b eliminated by set -> decided anyway.
+    expect(presentationTop(scored)?.card.id).toBe("a");
+  });
+
+  it("stays silent when the leader is weak or contested", () => {
+    const scored = scoreCandidates([a, b], evidenceFrom({ name: "Archeops" }));
+    // Both at 50, margin 0 -> nothing presented yet.
+    expect(presentationTop(scored)).toBeNull();
+  });
+
+  it("presents at score >= 70 with margin >= 10", () => {
+    const evidence = evidenceFrom({
+      name: "Archeops",
+      hp: 150,
+      artist: "Hisao Naito",
+    });
+    const scored = scoreCandidates([a, b], evidence);
+    const top = presentationTop(scored);
+    expect(top?.card.id).toBe("a");
+    expect(top?.score).toBeGreaterThanOrEqual(70);
   });
 });
 
