@@ -44,6 +44,7 @@ import {
 } from "../lib/visual";
 import {
   cropToCanvas,
+  BLUR_FLOOR,
   frameSharpness,
   frameSignature,
   imageToCanvas,
@@ -843,8 +844,8 @@ export function Scan({
         const sharp = frameSharpness(canvas);
         const now = Date.now();
         const sinceLast = now - lastAttemptRef.current;
-        if (sharp >= 4.5 && sinceLast >= 700 && !busyRef.current) {
-          const quality = Math.max(0.35, Math.min(1, sharp / 13));
+        if (sharp >= BLUR_FLOOR && sinceLast >= 700 && !busyRef.current) {
+          const quality = Math.max(0.35, Math.min(1, sharp / 0.1));
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;
           setScanning(true);
@@ -855,14 +856,14 @@ export function Scan({
           }
           setScanning(false);
           if (cancelled) return;
-        } else if (sharp < 4.5 && sinceLast >= 700) {
+        } else if (sharp < BLUR_FLOOR && sinceLast >= 700) {
           setLiveGuess((prev) =>
             prev?.name
               ? prev
               : {
                   name: "",
                   matched: false,
-                  info: "Hold steady — image is blurry",
+                  info: "Hold steady — can't see the card",
                 },
           );
         }

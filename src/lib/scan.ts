@@ -75,9 +75,10 @@ export async function resetOcrWorker(): Promise<void> {
 }
 
 /**
- * Edge-energy sharpness of a frame (mean Sobel-ish gradient on a 160x120
- * reduction). Clean card photos score ~13-17, motion-blurred ones < 5 —
- * used to skip garbage frames and weight evidence votes.
+ * Readiness score of a frame for OCR (0..~1+), contrast-normalised so a dim
+ * but sharp photo of a dark card is not mistaken for blur. A perfectly flat
+ * frame (no card, lens covered) scores 0; readable card frames score
+ * well above BLUR_FLOOR. Used to skip garbage frames and weight votes.
  */
 export function frameSharpness(source: HTMLCanvasElement): number {
   try {
@@ -91,9 +92,19 @@ export function frameSharpness(source: HTMLCanvasElement): number {
     ctx.drawImage(source, 0, 0, w, h);
     const { data } = ctx.getImageData(0, 0, w, h);
     const gray = new Float32Array(w * h);
+    let mean = 0;
     for (let i = 0, j = 0; i < data.length; i += 4, j++) {
       gray[j] = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      mean += gray[j];
     }
+    mean /= gray.length;
+    // Contrast spread (robust 10-90 percentile range) normalises lighting.
+    const sorted = Float32Array.from(gray).sort();
+    const spread = Math.max(
+      8,
+      sorted[Math.floor(sorted.length * 0.9)] -
+        sorted[Math.floor(sorted.length * 0.1)],
+    );
     let gx = 0;
     let gy = 0;
     for (let y = 0; y < h; y++) {
@@ -106,11 +117,16 @@ export function frameSharpness(source: HTMLCanvasElement): number {
         gy += Math.abs(gray[y * w + x] - gray[(y - 1) * w + x]);
       }
     }
-    return (gx / (h * (w - 1)) + gy / ((h - 1) * w)) / 2;
+    const energy = (gx / (h * (w - 1)) + gy / ((h - 1) * w)) / 2;
+    // Ratio of local detail to global contrast: ~0.9+ when sharp, < 0.45 blurry.
+    return energy / spread;
   } catch {
     return 99;
   }
 }
+
+/** Below this the frame is unusable (lens covered, nothing in frame). */
+export const BLUR_FLOOR = 0.05;
 
 export async function recognize(
   canvas: HTMLCanvasElement,
