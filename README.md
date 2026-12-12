@@ -60,6 +60,21 @@ The included workflow builds and publishes to GitHub Pages on every push to `mai
 `vite.config.ts` uses a relative base, so it also works from a subpath or any static host
 (Netlify, Cloudflare Pages, an S3 bucket).
 
+### franz2 (home server, over Tailscale)
+
+The primary way to use Cardfolio on a phone:
+
+```bash
+npm run build
+./deploy/deploy.sh    # rsyncs dist/ to franz2, (re)installs the systemd user unit, sets tailscale serve
+```
+
+This serves the static build from `127.0.0.1:47740` on franz2 (`cardfolio.service`, a small Python
+server in `deploy/server.py` with SPA fallback) and exposes it tailnet-only at
+**https://franz2.tailf2d239.ts.net:8458/**. Open that on your phone (Tailscale app signed in) and use
+"Add to home screen" to install it as an app. The HTTPS origin also unlocks the camera. Your
+collection still lives in the phone browser's local storage.
+
 ## Data and privacy
 
 - The collection is stored under the `cardfolio.collection.v1` key in `localStorage` of the browser

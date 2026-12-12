@@ -1,0 +1,12 @@
+[Unit]
+Description=Cardfolio - Pokemon card collection web app (static, tailnet-only via tailscale serve :8458)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/franz/cardfolio/server.py 47740
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

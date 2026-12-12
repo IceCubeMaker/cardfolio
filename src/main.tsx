@@ -20,3 +20,12 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+// Offline app shell (production only, so Vite dev stays uncached).
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {
+      /* not a secure context or unsupported browser: the app still works */
+    });
+  });
+}
