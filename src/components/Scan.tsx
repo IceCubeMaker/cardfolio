@@ -844,6 +844,7 @@ export function Scan({
     lastKeyRef.current = "";
     lastSigRef.current = null;
     lastAttemptSigRef.current = null;
+    lastAttemptRef.current = 0;
     evidenceRef.current = emptyEvidence();
     poolRef.current = null;
     poolNameRef.current = "";
@@ -947,11 +948,14 @@ export function Scan({
         </div>
 
         <div className="stage-actions">
-          {preview ? (
-            <button className="btn ghost sm" onClick={reset}>
-              <Icon name="refresh" size={15} /> Scan another
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={reset}
+            disabled={phase === "starting"}
+          >
+            <Icon name="refresh" size={15} /> New card
+          </button>
 
           <button
             type="button"
@@ -1008,7 +1012,7 @@ export function Scan({
                 <h2>{guess.name}</h2>
               </div>
               <button className="btn quiet xs" onClick={reset}>
-                New scan
+                New card
               </button>
             </div>
 
