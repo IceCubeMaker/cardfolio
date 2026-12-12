@@ -224,7 +224,7 @@ function parseNameNumber(term: string): { name: string; number?: string } {
   return { name: match[1].trim(), number: number.toUpperCase() };
 }
 
-function widenedAttempts(clean: string, number?: string): string[] {
+export function widenedAttempts(clean: string, number?: string): string[] {
   const phrase = clean.toLowerCase();
   const attempts: string[] = [];
   if (number) attempts.push(`name:"${phrase}" number:${number}`);
