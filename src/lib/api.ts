@@ -208,16 +208,25 @@ export function toCardDetail(raw: any): CardDetail | null {
   };
 }
 
-function widenedAttempts(clean: string, number?: string): string[] {
+export function widenedAttempts(clean: string, number?: string): string[] {
   const phrase = clean.toLowerCase();
   const attempts: string[] = [];
   if (number) attempts.push(`name:"${phrase}" number:${number}`);
   attempts.push(`name:"${phrase}"`);
   const words = clean.split(" ").filter((w) => w.length >= 3);
-  if (words.length > 1) attempts.push(`name:${words[0].toLowerCase()}*`);
-  if (words.length > 0)
-    attempts.push(`name:${words[words.length - 1].toLowerCase()}*`);
-  return attempts;
+  const first = words[0]?.toLowerCase();
+  const last = words[words.length - 1]?.toLowerCase();
+  if (first && words.length > 1) attempts.push(`name:${first}*`);
+  if (last && words.length > 0) attempts.push(`name:${last}*`);
+  // Shortened prefixes rescue 1-2 character OCR errors at a word's end
+  // ("dedenng" -> "deden*" still finds Dedenne).
+  for (const word of [first, last]) {
+    if (!word || word.length < 5) continue;
+    attempts.push(`name:${word.slice(0, word.length - 1)}*`);
+    if (word.length - 2 >= 4)
+      attempts.push(`name:${word.slice(0, word.length - 2)}*`);
+  }
+  return [...new Set(attempts)];
 }
 
 /**

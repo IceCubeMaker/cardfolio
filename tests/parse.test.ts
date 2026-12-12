@@ -91,6 +91,10 @@ describe("parseScan", () => {
     // Stage-icon glyphs + HP fragment, as read from a held-up card photo.
     expect(cleanCardName("EE Archeops 7-")).toBe("Archeops");
     expect(cleanNameLine("EE Archeops 150")).toBe("Archeops");
+    // Trailing ALL-CAPS glyphs from the HP icon area.
+    expect(cleanCardName("Dedenng NNN")).toBe("Dedenng");
+    expect(cleanCardName("Gengar VMAX")).toBe("Gengar VMAX");
+    expect(cleanCardName("Charizard GX")).toBe("Charizard GX");
   });
 });
 

@@ -5,6 +5,7 @@ import {
   priceFromApi,
   toCardDetail,
   toCardInfo,
+  widenedAttempts,
 } from "../src/lib/api";
 
 const RAW = {
@@ -131,5 +132,21 @@ describe("finishesFromApi", () => {
     const card = toCardInfo(RAW);
     expect(card?.finishes?.[0]?.usd).toBe(342.5);
     expect(priceFromApi(RAW).usd).toBe(card?.finishes?.[0]?.usd);
+  });
+});
+
+describe("widenedAttempts", () => {
+  it("starts exact, then widens with shortened prefixes", () => {
+    const attempts = widenedAttempts("Dedenng");
+    expect(attempts[0]).toBe('name:"dedenng"');
+    expect(attempts).toContain("name:dedenng*");
+    expect(attempts).toContain("name:dedenn*");
+    expect(attempts).toContain("name:deden*");
+  });
+
+  it("puts the number query first when a number was read", () => {
+    expect(widenedAttempts("Dedenne", "145")[0]).toBe(
+      'name:"dedenne" number:145',
+    );
   });
 });

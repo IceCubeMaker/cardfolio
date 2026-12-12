@@ -70,6 +70,17 @@ export function cleanCardName(input: string): string {
     tokens.shift();
   }
 
+  // Trailing ALL-CAPS junk from misread HP/rarity glyphs ("Dedenne NNN"),
+  // except genuine suffixes (GX, VMAX, VSTAR, EX).
+  const SUFFIX_OK = new Set(["GX", "VMAX", "VSTAR", "EX"]);
+  while (
+    tokens.length > 1 &&
+    /^[A-Z]{2,}$/.test(tokens[tokens.length - 1]) &&
+    !SUFFIX_OK.has(tokens[tokens.length - 1])
+  ) {
+    tokens.pop();
+  }
+
   const text = tokens.slice(0, 4).join(" ").trim();
   // Card names are 2-30 characters; anything longer is a sentence from the card body.
   if (text.length > 30) return text.split(" ").slice(0, 4).join(" ");

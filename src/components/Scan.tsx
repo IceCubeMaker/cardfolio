@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CardInfo, CardDetail, Currency, SetLite } from "../types";
 import {
+  fetchCardsByIds,
   getSetNames,
   searchCardsByName,
   searchCardsDetailed,
@@ -330,6 +331,41 @@ export function Scan({
         }
       }
 
+      // The OCR name found no such card in the database — let the
+      // embedding index name the card from the picture instead.
+      if (!poolRef.current && summary.name) {
+        try {
+          const ready = await readyEmbeddings(2000);
+          if (ready) {
+            photoVec ??= await embedCanvas(canvas, ready.session);
+            if (photoVec && tokenRef.current === token) {
+              const hits = searchIndex(photoVec, ready.index, 1);
+              const hit = hits[0];
+              if (
+                hit &&
+                hit.score >= 0.8 &&
+                hit.name.toLowerCase() !== summary.name.toLowerCase()
+              ) {
+                evidenceRef.current = {
+                  ...evidenceRef.current,
+                  names: { [hit.name]: 2 },
+                };
+                summary = summarizeEvidence(evidenceRef.current);
+                const pool = await searchCardsDetailed(hit.name, {
+                  number: summary.number,
+                });
+                if (tokenRef.current !== token) return;
+                poolNameRef.current = hit.name;
+                poolRef.current = pool.length > 0 ? pool : null;
+              }
+            }
+          }
+        } catch {
+          /* keep accumulating evidence */
+        }
+        if (tokenRef.current !== token) return;
+      }
+
       // From here on the evidence only speaks in real database names.
       if (poolRef.current) {
         evidenceRef.current = canonicalizeName(
@@ -479,7 +515,7 @@ export function Scan({
           await autoObserve(canvas, token);
           return;
         }
-        const parsed = await scanCanvas(canvas, (label, pct) => {
+        let parsed = await scanCanvas(canvas, (label, pct) => {
           if (manual) setProgress({ label, pct: pct ?? 0 });
         });
         if (tokenRef.current !== token) return;
@@ -556,6 +592,36 @@ export function Scan({
           }
         } catch {
           /* keep the OCR ranking */
+        }
+
+        // Text lookup found nothing (garbled OCR): identify by artwork.
+        if (ranked.length === 0) {
+          try {
+            const ready = await readyEmbeddings(3000);
+            if (ready) {
+              const vec = await embedCanvas(canvas, ready.session);
+              if (vec && tokenRef.current === token) {
+                const hits = searchIndex(vec, ready.index, 3);
+                const hit = hits[0];
+                if (hit && hit.score >= 0.8) {
+                  const fresh = await fetchCardsByIds([hit.id]);
+                  if (fresh[0] && tokenRef.current === token) {
+                    ranked = [
+                      { card: fresh[0], score: 0.99, reason: "artwork match" },
+                    ];
+                    parsed = {
+                      ...parsed,
+                      name: fresh[0].name,
+                      number: fresh[0].number,
+                    };
+                  }
+                }
+              }
+            }
+          } catch {
+            /* fall through to the editable empty state */
+          }
+          if (tokenRef.current !== token) return;
         }
 
         // Manual scans always lock in: freeze the frame and show candidates.
