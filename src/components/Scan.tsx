@@ -226,7 +226,7 @@ export function Scan({
       for (const candidateName of names.slice(0, 3)) {
         const cards = await searchCardsByName(candidateName, {
           number,
-          pageSize: 40,
+          pageSize: 250,
         });
         pool = pool.concat(cards);
         if (pool.length >= 8) break;

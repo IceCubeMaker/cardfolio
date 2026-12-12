@@ -208,7 +208,23 @@ export function toCardDetail(raw: any): CardDetail | null {
   };
 }
 
-export function widenedAttempts(clean: string, number?: string): string[] {
+export /**
+ * Splits a manual search term like "Charizard 4/102" or "Pikachu 58" into
+ * name + collector number, so the right printing surfaces first even among
+ * 100+ printings of the same Pokémon.
+ */
+function parseNameNumber(term: string): { name: string; number?: string } {
+  const trimmed = term.trim();
+  const match = trimmed.match(
+    /^(.*?)\s+(\d{1,3}(?:\s*\/\s*\d{2,3})?|[A-Z]{2,4}\d{2,3})$/i,
+  );
+  if (!match || match[1].trim().length < 2) return { name: trimmed };
+  const rawNumber = match[2].replace(/\s+/g, "");
+  const number = rawNumber.includes("/") ? rawNumber.split("/")[0] : rawNumber;
+  return { name: match[1].trim(), number: number.toUpperCase() };
+}
+
+function widenedAttempts(clean: string, number?: string): string[] {
   const phrase = clean.toLowerCase();
   const attempts: string[] = [];
   if (number) attempts.push(`name:"${phrase}" number:${number}`);
@@ -239,7 +255,7 @@ export async function searchCardsByName(
 ): Promise<CardInfo[]> {
   const clean = sanitizeName(name);
   if (clean.length < 2) return [];
-  const pageSize = opts.pageSize ?? 40;
+  const pageSize = opts.pageSize ?? 250;
 
   for (const q of widenedAttempts(clean, opts.number)) {
     try {
@@ -263,7 +279,7 @@ export async function searchCardsDetailed(
 ): Promise<CardDetail[]> {
   const clean = sanitizeName(name);
   if (clean.length < 2) return [];
-  const pageSize = opts.pageSize ?? 60;
+  const pageSize = opts.pageSize ?? 250;
 
   for (const q of widenedAttempts(clean, opts.number)) {
     try {

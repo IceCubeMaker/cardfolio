@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CardInfo, Currency } from "../types";
-import { searchCardsByName } from "../lib/api";
+import { parseNameNumber, searchCardsByName } from "../lib/api";
 import { rankCandidates, type MatchCandidate } from "../lib/match";
 import { CandidateRow } from "./CandidateRow";
 import { Icon, Modal, Spinner } from "./ui";
@@ -45,8 +45,14 @@ export function SearchModal({
     setError("");
     setTouched(true);
     try {
-      const cards = await searchCardsByName(name, { pageSize: 60 });
-      setResults(rankCandidates(cards, { name }).slice(0, 24));
+      const { name: cardName, number } = parseNameNumber(name);
+      const cards = await searchCardsByName(cardName, {
+        number,
+        pageSize: 250,
+      });
+      setResults(
+        rankCandidates(cards, { name: cardName, number }).slice(0, 40),
+      );
       if (cards.length === 0)
         setError(
           "Nothing found. Pokémon names are often misspelled — try the first word only.",
@@ -73,7 +79,7 @@ export function SearchModal({
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Card name, e.g. Charizard"
+            placeholder="Card name + number, e.g. Charizard 4/102"
             spellCheck={false}
             autoComplete="off"
             aria-label="Search cards by name"

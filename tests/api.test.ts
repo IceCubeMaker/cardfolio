@@ -5,6 +5,7 @@ import {
   priceFromApi,
   toCardDetail,
   toCardInfo,
+  parseNameNumber,
   widenedAttempts,
 } from "../src/lib/api";
 
@@ -148,5 +149,27 @@ describe("widenedAttempts", () => {
     expect(widenedAttempts("Dedenne", "145")[0]).toBe(
       'name:"dedenne" number:145',
     );
+  });
+});
+
+describe("parseNameNumber", () => {
+  it("splits trailing numbers and slash numbers", () => {
+    expect(parseNameNumber("Charizard 4/102")).toEqual({
+      name: "Charizard",
+      number: "4",
+    });
+    expect(parseNameNumber("Pikachu 58")).toEqual({
+      name: "Pikachu",
+      number: "58",
+    });
+    expect(parseNameNumber("Archeops SWSH272")).toEqual({
+      name: "Archeops",
+      number: "SWSH272",
+    });
+  });
+
+  it("leaves plain names alone", () => {
+    expect(parseNameNumber("Mr. Mime")).toEqual({ name: "Mr. Mime" });
+    expect(parseNameNumber("Porygon-Z")).toEqual({ name: "Porygon-Z" });
   });
 });
