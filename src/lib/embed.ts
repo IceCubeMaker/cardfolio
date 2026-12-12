@@ -62,6 +62,9 @@ function metaUrl(): string {
 async function loadSession(): Promise<EmbeddingSession> {
   const ort = await import("onnxruntime-web");
   ort.env.wasm.wasmPaths = WASM_PATHS;
+  if (typeof crossOriginIsolated !== "undefined") {
+    ort.env.wasm.numThreads = crossOriginIsolated ? 4 : 1;
+  }
   const url = modelUrl();
   try {
     const session = await ort.InferenceSession.create(url, {
@@ -104,6 +107,7 @@ async function loadIndex(): Promise<EmbeddingIndex> {
 
 /** Starts loading model + index without blocking the caller. */
 export function prewarmEmbeddings(): void {
+  document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
   if (!sessionPromise) {
     sessionPromise = loadSession().catch((err) => {
       sessionPromise = null;
@@ -121,6 +125,7 @@ export function prewarmEmbeddings(): void {
   void Promise.all([sessionPromise, indexPromise])
     .then(async ([session, index]) => {
       cachedReady = { session, index };
+      document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
       // Warmup inference now, during camera start, so the first real
       // embed doesn't pay session/JIT startup inside a scan attempt.
       try {

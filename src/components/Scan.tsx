@@ -30,6 +30,7 @@ import {
 import {
   candidateFeatures,
   featuresFromCanvas,
+  frameTypeGuess,
   scoreAgainst,
   type VisualFeatures,
 } from "../lib/visual";
@@ -37,7 +38,6 @@ import {
   cropToCanvas,
   frameSignature,
   imageToCanvas,
-  meanAbsDiff,
   observeCanvas,
   prewarmOcr,
   scanCanvas,
@@ -142,11 +142,14 @@ export function Scan({
   const poolNameRef = useRef("");
   const setsRef = useRef<SetLite[]>([]);
   const visualCacheRef = useRef(new Map<string, VisualFeatures>());
+  const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
+  const attemptSeqRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
 
     async function start() {
+      prewarmEmbeddings();
       if (!navigator.mediaDevices?.getUserMedia) {
         setError(
           "This browser cannot access a camera. Upload a photo instead.",
@@ -282,29 +285,48 @@ export function Scan({
    */
   const autoObserve = useCallback(
     async (canvas: HTMLCanvasElement, token: number) => {
-      // Instant lock: one embedding pass identifies most cards before OCR
-      // even runs. Only when the winner is clear — ambiguous cases
-      // (same-art reprints) fall through to the evidence pipeline below.
+      // Embedding pass first: track each candidate's BEST cosine across
+      // recent frames — semi-OK pictures add up instead of waiting for
+      // one perfect shot. Present the top-3 as soon as the accumulated
+      // best is confident and agrees with the current frame.
       let photoVec: Float32Array | null = null;
       const readyNow = peekReadyEmbeddings();
       if (readyNow) {
         try {
           photoVec = await embedCanvas(canvas, readyNow.session);
           if (photoVec && tokenRef.current === token) {
-            const hits = searchIndex(photoVec, readyNow.index, 3);
-            const [top, second] = hits;
+            const seq = (attemptSeqRef.current += 1);
+            const hits = searchIndex(photoVec, readyNow.index, 10);
+            for (const hit of hits) {
+              const prev = bestCosRef.current.get(hit.id);
+              if (!prev || hit.score > prev.score) {
+                bestCosRef.current.set(hit.id, { score: hit.score, at: seq });
+              } else {
+                prev.at = seq;
+              }
+            }
+            for (const [id, v] of bestCosRef.current) {
+              if (v.at < seq - 2) bestCosRef.current.delete(id);
+            }
+            const best = [...bestCosRef.current.entries()]
+              .sort((a, b) => b[1].score - a[1].score)
+              .slice(0, 3)
+              .map(([id, v]) => ({ id, score: v.score }));
+            const topNow = hits[0];
             if (
-              top &&
-              top.score >= 0.78 &&
-              (!second || top.score - second.score >= 0.02)
+              best[0] &&
+              best[0].score >= 0.68 &&
+              topNow &&
+              topNow.score >= 0.6 &&
+              best[0].id === topNow.id
             ) {
-              const fresh = await fetchCardsByIds(hits.map((h) => h.id));
+              const fresh = await fetchCardsByIds(best.map((h) => h.id));
               if (tokenRef.current !== token) return;
               const byId = new Map(fresh.map((c) => [c.id, c]));
-              const pairs = hits
+              const pairs = best
                 .map((hit) => ({ hit, card: byId.get(hit.id) }))
                 .filter(
-                  (p): p is { hit: (typeof hits)[number]; card: CardInfo } =>
+                  (p): p is { hit: (typeof best)[number]; card: CardInfo } =>
                     Boolean(p.card),
                 );
               if (pairs.length > 0) {
@@ -434,8 +456,15 @@ export function Scan({
         summary = summarizeEvidence(evidenceRef.current);
       }
 
+      const frameType = frameTypeGuess(canvas) ?? undefined;
+
       let scored: ScoredCandidate[] | null = poolRef.current
-        ? scoreCandidates(poolRef.current, evidenceRef.current)
+        ? scoreCandidates(
+            poolRef.current,
+            evidenceRef.current,
+            undefined,
+            frameType,
+          )
         : null;
 
       // Artwork pass: embedding similarity first (pretrained index),
@@ -458,6 +487,14 @@ export function Scan({
                     leaders.map((c) => c.id),
                     ready.index,
                   );
+                  // Semi-OK frames add up: keep each candidate's best
+                  // cosine seen across recent frames, not just this one.
+                  for (const [id, entry] of bestCosRef.current) {
+                    const current = cos.get(id);
+                    if (current === undefined || entry.score > current) {
+                      cos.set(id, entry.score);
+                    }
+                  }
                   if (cos.size > 0) {
                     visual = new Map(
                       [...cos].map(([id, v]) => [id, calibrateCosine(v)]),
@@ -485,6 +522,7 @@ export function Scan({
                 poolRef.current,
                 evidenceRef.current,
                 visual,
+                frameType,
               );
             }
           }
@@ -733,10 +771,7 @@ export function Scan({
         lastSigRef.current = sig;
         const now = Date.now();
         const sinceLast = now - lastAttemptRef.current;
-        const changed = lastAttemptSigRef.current
-          ? meanAbsDiff(lastAttemptSigRef.current, sig) > 2.5
-          : true;
-        const due = sinceLast >= 700 && (changed || sinceLast > 4500);
+        const due = sinceLast >= 700;
         if (due && !busyRef.current) {
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;
@@ -767,6 +802,8 @@ export function Scan({
       if (!value) {
         // Turning auto-scan back on starts a fresh identification.
         evidenceRef.current = emptyEvidence();
+        bestCosRef.current.clear();
+        attemptSeqRef.current = 0;
         poolRef.current = null;
         poolNameRef.current = "";
         lastKeyRef.current = "";
@@ -846,6 +883,8 @@ export function Scan({
     lastAttemptSigRef.current = null;
     lastAttemptRef.current = 0;
     evidenceRef.current = emptyEvidence();
+    bestCosRef.current.clear();
+    attemptSeqRef.current = 0;
     poolRef.current = null;
     poolNameRef.current = "";
     setPreview(null);

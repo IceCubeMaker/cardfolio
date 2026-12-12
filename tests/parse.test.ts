@@ -112,6 +112,40 @@ describe("cleanCardName", () => {
   });
 });
 
+describe("extractFeatures (extended signals)", () => {
+  const line = (text: string, top: number, height = 30) => ({
+    text,
+    top,
+    height,
+    confidence: 90,
+  });
+
+  it("reads flavor words, weakness/resistance, level, year and attack damage", () => {
+    const obs = extractFeatures(
+      ocr({
+        text: "Archeops 150 HP LV.76\nSpeed Wing 120\nweakness x2 resistance -30 retreat\nIt needs a running start to take off\n(c)2022 Pokemon",
+        height: 1200,
+        lines: [
+          line("Archeops LV.76 150 HP", 100, 60),
+          line("Speed Wing 120", 640, 28),
+          line("weakness x2 resistance -30 retreat", 940, 22),
+          line("It needs a running start to take off", 1020, 18),
+          line("(c)2022 Pokemon", 1120, 16),
+        ],
+      }),
+      [],
+      "Archeops",
+    );
+    expect(obs.level).toBe(76);
+    expect(obs.weakness).toBe("2");
+    expect(obs.resistance).toBe("-30");
+    expect(obs.copyrightYear).toBe(2022);
+    expect(obs.attackDamages).toEqual([{ name: "Speed Wing", damage: 120 }]);
+    expect(obs.flavorWords).toContain("running");
+    expect(obs.flavorWords).toContain("take");
+  });
+});
+
 describe("extractNumber", () => {
   it("reads slash numbers with padding and prefixes", () => {
     expect(extractNumber("004/165")).toEqual({ number: "4", total: "165" });

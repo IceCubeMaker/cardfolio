@@ -357,5 +357,65 @@ export function extractFeatures(
   }
   if (phrases.length > 0) obs.attacks = phrases;
 
+  // Attack damage numbers ("Speed Wing 120") — printings differ here.
+  const damages: { name: string; damage: number }[] = [];
+  const seenDamages = new Set<string>();
+  for (const line of result.lines) {
+    if (line.top < result.height * 0.22 || line.top > result.height * 0.85)
+      continue;
+    if (/\bHP\b/i.test(line.text)) continue;
+    const cleaned = line.text
+      .replace(/[^\p{L}\p{N}\s'.:-]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const m = cleaned.match(/^(.+?)\s+(\d{2,3})\+?\.?$/);
+    if (!m) continue;
+    const namePart = m[1].split(" ").filter(Boolean);
+    const damage = Number(m[2]);
+    if (namePart.length < 1 || namePart.length > 3) continue;
+    if (damage < 10 || damage > 400) continue;
+    if (!namePart.every((t) => /^[A-Z][A-Za-z.'-]*$/.test(t))) continue;
+    const key = `${normalizeKey(m[1])}|${damage}`;
+    if (seenDamages.has(key)) continue;
+    seenDamages.add(key);
+    damages.push({ name: m[1], damage });
+    if (damages.length >= 4) break;
+  }
+  if (damages.length > 0) obs.attackDamages = damages;
+
+  // Weakness / resistance values from the stat row.
+  const weaknessMatch = text.match(/weakness[^0-9]{0,24}?(\d)/i);
+  if (weaknessMatch) obs.weakness = weaknessMatch[1];
+  const resistanceMatch = text.match(/resistance[^0-9-]{0,24}?(-?\d+)/i);
+  if (resistanceMatch) obs.resistance = resistanceMatch[1];
+
+  // Card level (old-style cards print "LV.76").
+  const levelMatch = text.match(/\bLV\.?\s*(\d{1,3})\b/);
+  if (levelMatch) obs.level = Number(levelMatch[1]);
+
+  // Copyright year narrows the era (sets release ~that year +/- 1).
+  const yearMatch =
+    text.match(/©\s*((?:19|20)\d\d)/) ?? text.match(/\(c\)\s*((?:19|20)\d\d)/i);
+  if (yearMatch) obs.copyrightYear = Number(yearMatch[1]);
+
+  // Flavor text words from the bottom paragraph — near-unique per printing.
+  const flavorWords: string[] = [];
+  const seenWords = new Set<string>();
+  for (const line of result.lines) {
+    if (result.height > 0 && line.top < result.height * 0.72) continue;
+    if (
+      /illus|©|weakness|resistance|retreat|nintendo|creatures/i.test(line.text)
+    )
+      continue;
+    for (const raw of line.text.toLowerCase().match(/[\p{L}]{4,}/gu) ?? []) {
+      if (seenWords.has(raw)) continue;
+      seenWords.add(raw);
+      flavorWords.push(raw);
+      if (flavorWords.length >= 28) break;
+    }
+    if (flavorWords.length >= 28) break;
+  }
+  if (flavorWords.length >= 3) obs.flavorWords = flavorWords;
+
   return obs;
 }

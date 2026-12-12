@@ -12,7 +12,7 @@ const API_KEY_STORAGE = "cardfolio.apikey";
 const SELECT_FIELDS = "id,name,number,set,rarity,images,tcgplayer,cardmarket";
 const DETAIL_FIELDS =
   SELECT_FIELDS +
-  ",hp,subtypes,artist,attacks,weaknesses,nationalPokedexNumbers,evolvesFrom,types";
+  ",hp,subtypes,artist,attacks,weaknesses,resistances,flavor,level,nationalPokedexNumbers,evolvesFrom,types";
 
 export class ApiError extends Error {
   status: number;
@@ -215,6 +215,34 @@ export function toCardDetail(raw: any): CardDetail | null {
     attacks: Array.isArray(raw.attacks)
       ? raw.attacks.map((a: any) => String(a?.name ?? "")).filter(Boolean)
       : undefined,
+    attackDamages: Array.isArray(raw.attacks)
+      ? raw.attacks
+          .map((a: any) => {
+            const damage = parseInt(
+              String(a?.damage ?? "").replace(/[^\d-]/g, ""),
+              10,
+            );
+            return Number.isFinite(damage) && a?.name
+              ? { name: String(a.name), damage }
+              : null;
+          })
+          .filter((d: any): d is { name: string; damage: number } => d !== null)
+      : undefined,
+    flavor: raw.flavor ? String(raw.flavor) : undefined,
+    level: (() => {
+      const n = parseInt(String(raw.level ?? ""), 10);
+      return Number.isFinite(n) ? n : undefined;
+    })(),
+    weaknessValues: Array.isArray(raw.weaknesses)
+      ? raw.weaknesses.map((w: any) => String(w?.value ?? "")).filter(Boolean)
+      : undefined,
+    resistanceValues: Array.isArray(raw.resistances)
+      ? raw.resistances.map((w: any) => String(w?.value ?? "")).filter(Boolean)
+      : undefined,
+    setReleaseYear: (() => {
+      const m = String(raw.set?.releaseDate ?? "").match(/(19|20)\d\d/);
+      return m ? Number(m[0]) : undefined;
+    })(),
     nationalPokedexNumbers: Array.isArray(raw.nationalPokedexNumbers)
       ? raw.nationalPokedexNumbers.filter((n: any) => typeof n === "number")
       : undefined,

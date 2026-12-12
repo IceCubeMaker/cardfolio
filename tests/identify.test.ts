@@ -208,6 +208,52 @@ describe("canonicalizeName", () => {
   });
 });
 
+describe("extended signals", () => {
+  it("flavor word overlap and attack damage tip the scoring", () => {
+    const withFlavor = detail({
+      id: "fav",
+      flavor: "It needs a running start to take off",
+      attackDamages: [{ name: "Speed Wing", damage: 120 }],
+      weaknessValues: ["×2"],
+      level: 76,
+      setReleaseYear: 2022,
+    });
+    const other = detail({
+      id: "oth",
+      flavor: "Totally different words about sleeping",
+      attackDamages: [{ name: "Speed Wing", damage: 90 }],
+      weaknessValues: ["×3"],
+      setReleaseYear: 2016,
+    });
+    const evidence = evidenceFrom({
+      name: "Archeops",
+      flavorWords: ["running", "start", "take", "needs"],
+      attackDamages: [{ name: "Speed Wing", damage: 120 }],
+      weakness: "2",
+      level: 76,
+      copyrightYear: 2022,
+    });
+    const scored = scoreCandidates([withFlavor, other], evidence);
+    expect(scored[0].card.id).toBe("fav");
+    expect(scored[0].reasons).toContain("flavor text");
+    expect(scored[0].reasons).toContain("attack damage");
+    expect(isDecided(scored)).toBe(true);
+  });
+
+  it("frame type adds a matching bonus", () => {
+    const fire = detail({ id: "f", types: ["Fire"] });
+    const water = detail({ id: "w", types: ["Water"] });
+    const scored = scoreCandidates(
+      [fire, water],
+      evidenceFrom({ name: "Archeops" }),
+      undefined,
+      "Fire",
+    );
+    expect(scored.find((s) => s.card.id === "f")?.reasons).toContain("Fire");
+    expect(scored[0].card.id).toBe("f");
+  });
+});
+
 describe("visual bonus", () => {
   it("artwork similarity can tip an undecided pool to a decision", () => {
     const evidence = evidenceFrom({ name: "Archeops" });

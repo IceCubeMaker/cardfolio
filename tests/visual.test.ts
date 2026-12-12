@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyFrameColor,
   hashSimilarity,
   histSimilarity,
   thumbSimilarity,
@@ -57,5 +58,20 @@ describe("visual similarity components", () => {
     expect(visualSimilarity(same, near)).toBeGreaterThan(
       visualSimilarity(same, far),
     );
+  });
+});
+
+describe("classifyFrameColor", () => {
+  it("maps representative frame colours to energy types", () => {
+    expect(classifyFrameColor(235, 110, 55).type).toBe("Fire");
+    expect(classifyFrameColor(70, 130, 215).type).toBe("Water");
+    expect(classifyFrameColor(238, 197, 58).type).toBe("Lightning");
+    expect(classifyFrameColor(168, 88, 182).type).toBe("Psychic");
+    expect(classifyFrameColor(165, 165, 172).type).toBe("Metal");
+    expect(classifyFrameColor(62, 58, 74).type).toBe("Darkness");
+  });
+
+  it("reports high confidence near a prototype", () => {
+    expect(classifyFrameColor(235, 110, 55).confidence).toBeGreaterThan(0.9);
   });
 });

@@ -77,8 +77,15 @@ export interface CardDetail extends CardInfo {
   subtypes?: string[];
   evolvesFrom?: string;
   attacks?: string[];
+  /** Attack names with printed damage (e.g. { name: "Speed Wing", damage: 120 }). */
+  attackDamages?: { name: string; damage: number }[];
   nationalPokedexNumbers?: number[];
   types?: string[];
+  flavor?: string;
+  level?: number;
+  weaknessValues?: string[];
+  resistanceValues?: string[];
+  setReleaseYear?: number;
 }
 
 /**
@@ -103,6 +110,14 @@ export interface Observation {
   evolvesFrom?: string;
   /** Attack / ability name phrases spotted in the card body. */
   attacks?: string[];
+  /** Attack name + printed damage, e.g. { name: "Speed Wing", damage: 120 }. */
+  attackDamages?: { name: string; damage: number }[];
+  /** Flavor text words (bottom paragraph) — near-unique per printing. */
+  flavorWords?: string[];
+  weakness?: string;
+  resistance?: string;
+  copyrightYear?: number;
+  level?: number;
 }
 
 export type StageLabel = "Basic" | "Stage 1" | "Stage 2";

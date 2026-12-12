@@ -18,6 +18,12 @@ export interface Evidence {
   stages: Record<string, number>;
   evolvesFrom: Record<string, number>;
   attacks: Record<string, number>; // normalized phrase -> votes
+  attackDamages: Record<string, number>; // "NAME|damage" -> votes
+  flavorWords: Record<string, number>; // word -> votes
+  weaknesses: Record<string, number>;
+  resistances: Record<string, number>;
+  copyrightYears: Record<string, number>;
+  levels: Record<string, number>;
 }
 
 export function emptyEvidence(): Evidence {
@@ -33,6 +39,12 @@ export function emptyEvidence(): Evidence {
     stages: {},
     evolvesFrom: {},
     attacks: {},
+    attackDamages: {},
+    flavorWords: {},
+    weaknesses: {},
+    resistances: {},
+    copyrightYears: {},
+    levels: {},
   };
 }
 
@@ -55,6 +67,12 @@ export function addObservation(evidence: Evidence, obs: Observation): Evidence {
     stages: { ...evidence.stages },
     evolvesFrom: { ...evidence.evolvesFrom },
     attacks: { ...evidence.attacks },
+    attackDamages: { ...evidence.attackDamages },
+    flavorWords: { ...evidence.flavorWords },
+    weaknesses: { ...evidence.weaknesses },
+    resistances: { ...evidence.resistances },
+    copyrightYears: { ...evidence.copyrightYears },
+    levels: { ...evidence.levels },
   };
 
   if (obs.name) bump(next.names, obs.name.trim());
@@ -72,6 +90,13 @@ export function addObservation(evidence: Evidence, obs: Observation): Evidence {
   if (obs.evolvesFrom) bump(next.evolvesFrom, normalizeKey(obs.evolvesFrom));
   for (const phrase of obs.attacks ?? [])
     bump(next.attacks, normalizeKey(phrase));
+  for (const hit of obs.attackDamages ?? [])
+    bump(next.attackDamages, `${normalizeKey(hit.name)}|${hit.damage}`);
+  for (const word of obs.flavorWords ?? []) bump(next.flavorWords, word);
+  if (obs.weakness) bump(next.weaknesses, obs.weakness);
+  if (obs.resistance) bump(next.resistances, obs.resistance);
+  if (obs.copyrightYear) bump(next.copyrightYears, String(obs.copyrightYear));
+  if (obs.level) bump(next.levels, String(obs.level));
 
   return next;
 }
@@ -98,6 +123,12 @@ export interface EvidenceSummary {
   stage?: string;
   evolvesFromKey?: string;
   attacks: string[];
+  attackDamages: { nameKey: string; damage: number }[];
+  flavorWords: string[];
+  weakness?: string;
+  resistance?: string;
+  copyrightYear?: number;
+  level?: number;
 }
 
 export function summarizeEvidence(evidence: Evidence): EvidenceSummary {
@@ -118,6 +149,28 @@ export function summarizeEvidence(evidence: Evidence): EvidenceSummary {
     stage: topVote(evidence.stages)?.key,
     evolvesFromKey: topVote(evidence.evolvesFrom)?.key,
     attacks: Object.keys(evidence.attacks),
+    attackDamages: Object.keys(evidence.attackDamages)
+      .sort((a, b) => evidence.attackDamages[b] - evidence.attackDamages[a])
+      .slice(0, 6)
+      .map((key) => {
+        const [nameKey, damage] = key.split("|");
+        return { nameKey, damage: Number(damage) };
+      })
+      .filter((d) => Number.isFinite(d.damage)),
+    flavorWords: Object.entries(evidence.flavorWords)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 28)
+      .map(([word]) => word),
+    weakness: topVote(evidence.weaknesses)?.key,
+    resistance: topVote(evidence.resistances)?.key,
+    copyrightYear: (() => {
+      const v = topVote(evidence.copyrightYears)?.key;
+      return v ? Number(v) : undefined;
+    })(),
+    level: (() => {
+      const v = topVote(evidence.levels)?.key;
+      return v ? Number(v) : undefined;
+    })(),
   };
 }
 
@@ -206,6 +259,7 @@ export function scoreCandidates(
   pool: CardDetail[],
   evidence: Evidence,
   visualScores?: Map<string, number>,
+  frameType?: string,
 ): ScoredCandidate[] {
   const seen = summarizeEvidence(evidence);
 
@@ -320,6 +374,86 @@ export function scoreCandidates(
         score += Math.min(30, hits * 15);
         reasons.push("attack");
       }
+    }
+
+    // Flavor text: word overlap with the candidate's printed flavor.
+    if (seen.flavorWords.length >= 4 && card.flavor) {
+      const flavorSet = new Set(
+        normalizeKey(card.flavor)
+          .toLowerCase()
+          .split(" ")
+          .filter((w) => w.length >= 4),
+      );
+      const seenSet = new Set(seen.flavorWords);
+      let shared = 0;
+      for (const w of seenSet) if (flavorSet.has(w)) shared++;
+      const union = new Set([...flavorSet, ...seenSet]).size;
+      const overlap = union ? shared / union : 0;
+      if (overlap >= 0.25) {
+        score += Math.round(overlap * 36);
+        reasons.push("flavor text");
+      }
+    }
+
+    // Attack damage numbers must match the printed attack.
+    if (seen.attackDamages.length > 0 && card.attackDamages?.length) {
+      let hits = 0;
+      for (const observed of seen.attackDamages) {
+        if (
+          card.attackDamages.some(
+            (a) =>
+              a.damage === observed.damage &&
+              tokenOverlap(observed.nameKey, a.name),
+          )
+        )
+          hits++;
+      }
+      if (hits > 0) {
+        score += Math.min(30, hits * 15);
+        reasons.push("attack damage");
+      }
+    }
+
+    // Weakness / resistance printed values (soft: eras change these).
+    if (seen.weakness && card.weaknessValues?.length) {
+      const digits = (v: string) => v.replace(/[^0-9-]/g, "");
+      if (card.weaknessValues.some((v) => digits(v) === seen.weakness)) {
+        score += 10;
+        reasons.push("weakness");
+      } else {
+        score -= 10;
+      }
+    }
+    if (seen.resistance && card.resistanceValues?.length) {
+      const digits = (v: string) => v.replace(/[^0-9-]/g, "");
+      if (card.resistanceValues.some((v) => digits(v) === seen.resistance)) {
+        score += 8;
+        reasons.push("resistance");
+      } else {
+        score -= 8;
+      }
+    }
+
+    if (seen.level != null && card.level != null) {
+      if (card.level === seen.level) {
+        score += 12;
+        reasons.push(`LV.${seen.level}`);
+      } else {
+        score -= 12;
+      }
+    }
+
+    if (seen.copyrightYear != null && card.setReleaseYear != null) {
+      const diff = Math.abs(seen.copyrightYear - card.setReleaseYear);
+      if (diff === 0) score += 8;
+      else if (diff === 1) score += 4;
+      else score -= 5;
+    }
+
+    // Frame colour = energy type (soft bonus only; old yellow borders lie).
+    if (frameType && card.types?.includes(frameType)) {
+      score += 12;
+      reasons.push(frameType);
     }
 
     const visual = visualScores?.get(card.id);

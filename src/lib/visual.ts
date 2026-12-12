@@ -208,3 +208,76 @@ export function scoreAgainst(
   }
   return out;
 }
+
+const FRAME_PROTOTYPES: { type: string; rgb: [number, number, number] }[] = [
+  { type: "Fire", rgb: [235, 110, 55] },
+  { type: "Water", rgb: [70, 130, 215] },
+  { type: "Lightning", rgb: [238, 197, 58] },
+  { type: "Psychic", rgb: [168, 88, 182] },
+  { type: "Fairy", rgb: [238, 148, 190] },
+  { type: "Fighting", rgb: [178, 108, 58] },
+  { type: "Grass", rgb: [78, 168, 82] },
+  { type: "Darkness", rgb: [62, 58, 74] },
+  { type: "Metal", rgb: [165, 165, 172] },
+  { type: "Colorless", rgb: [214, 192, 150] },
+  { type: "Dragon", rgb: [205, 168, 84] },
+];
+
+/** Nearest energy-type prototype for an RGB colour, with confidence 0..1. */
+export function classifyFrameColor(
+  r: number,
+  g: number,
+  b: number,
+): { type: string; confidence: number } {
+  let best: { type: string; dist: number } | null = null;
+  for (const proto of FRAME_PROTOTYPES) {
+    const dr = (r - proto.rgb[0]) / 255;
+    const dg = (g - proto.rgb[1]) / 255;
+    const db = (b - proto.rgb[2]) / 255;
+    const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+    if (!best || dist < best.dist) best = { type: proto.type, dist };
+  }
+  const confidence = Math.max(0, Math.min(1, 1 - (best?.dist ?? 1.7) / 1.2));
+  return { type: best?.type ?? "Colorless", confidence };
+}
+
+/**
+ * Energy type guessed from the card frame's border colour (median of the
+ * perimeter pixels of the guide crop). Soft signal only — old-era cards
+ * have yellow borders regardless of type.
+ */
+export function frameTypeGuess(canvas: HTMLCanvasElement): string | null {
+  try {
+    const small = document.createElement("canvas");
+    small.width = 64;
+    small.height = 64;
+    const ctx = small.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(canvas, 0, 0, 64, 64);
+    const { data } = ctx.getImageData(0, 0, 64, 64);
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        if (x >= 2 && x < 62 && y >= 2 && y < 62) continue;
+        const i = (y * 64 + x) * 4;
+        rs.push(data[i]);
+        gs.push(data[i + 1]);
+        bs.push(data[i + 2]);
+      }
+    }
+    const median = (arr: number[]) => {
+      arr.sort((a, b) => a - b);
+      return arr[Math.floor(arr.length / 2)] ?? 0;
+    };
+    const { type, confidence } = classifyFrameColor(
+      median(rs),
+      median(gs),
+      median(bs),
+    );
+    return confidence >= 0.45 ? type : null;
+  } catch {
+    return null;
+  }
+}

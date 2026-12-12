@@ -42,6 +42,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # index.html must never be stale-cached (hashed assets are immutable enough).
         if self.path.split("?")[0].endswith(("/", "index.html")):
             self.send_header("Cache-Control", "no-cache")
+        # Cross-origin isolation unlocks SharedArrayBuffer -> multi-threaded
+        # WASM (ONNX Runtime + Tesseract run several times faster).
+        # Every subresource this app loads is same-origin or CORS-enabled.
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         super().end_headers()
 
 
