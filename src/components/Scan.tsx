@@ -18,6 +18,12 @@ import {
   type ScoredCandidate,
 } from "../lib/identify";
 import {
+  candidateFeatures,
+  featuresFromCanvas,
+  scoreAgainst,
+  type VisualFeatures,
+} from "../lib/visual";
+import {
   cropToCanvas,
   frameSignature,
   imageToCanvas,
@@ -124,6 +130,7 @@ export function Scan({
   const poolRef = useRef<CardDetail[] | null>(null);
   const poolNameRef = useRef("");
   const setsRef = useRef<SetLite[]>([]);
+  const visualCacheRef = useRef(new Map<string, VisualFeatures>());
 
   useEffect(() => {
     let cancelled = false;
@@ -291,9 +298,39 @@ export function Scan({
         }
       }
 
-      const scored: ScoredCandidate[] | null = poolRef.current
+      let scored: ScoredCandidate[] | null = poolRef.current
         ? scoreCandidates(poolRef.current, evidenceRef.current)
         : null;
+
+      // Artwork pass: compare this frame's art window against the leading
+      // candidates' printed art — decisive between alternate arts.
+      if (scored && poolRef.current && !isDecided(scored)) {
+        try {
+          const leaders = scored
+            .filter((c) => !c.eliminated)
+            .slice(0, 12)
+            .map((c) => c.card);
+          const photo = featuresFromCanvas(canvas);
+          if (photo && leaders.length > 1) {
+            const feats = await candidateFeatures(
+              leaders,
+              visualCacheRef.current,
+            );
+            if (tokenRef.current !== token) return;
+            const visual = scoreAgainst(photo, feats);
+            if (visual.size > 0) {
+              scored = scoreCandidates(
+                poolRef.current,
+                evidenceRef.current,
+                visual,
+              );
+            }
+          }
+        } catch {
+          /* visual pass is a bonus, never fatal */
+        }
+      }
+
       const hint = progressHint(evidenceRef.current, scored);
 
       if (scored && isDecided(scored)) {
@@ -398,13 +435,43 @@ export function Scan({
         }
         if (tokenRef.current !== token) return;
 
+        // Artwork rerank: same-art candidates outrank alternate arts.
+        let ranked = found;
+        try {
+          const photo = featuresFromCanvas(canvas);
+          if (photo && found.length > 1) {
+            const feats = await candidateFeatures(
+              found.slice(0, 12).map((c) => c.card),
+              visualCacheRef.current,
+            );
+            if (tokenRef.current !== token) return;
+            const visual = scoreAgainst(photo, feats);
+            ranked = found
+              .map((candidate) => {
+                const v = visual.get(candidate.card.id);
+                if (v == null) return candidate;
+                return {
+                  card: candidate.card,
+                  score: Math.min(1.5, candidate.score + v * 0.35),
+                  reason:
+                    v >= 0.55
+                      ? `${candidate.reason} · artwork`
+                      : candidate.reason,
+                };
+              })
+              .sort((a, b) => b.score - a.score);
+          }
+        } catch {
+          /* keep the OCR ranking */
+        }
+
         // Manual scans always lock in: freeze the frame and show candidates.
         setPreview(canvas.toDataURL("image/jpeg", 0.86));
         setGuess(parsed);
         setNameInput(parsed.name);
-        setCandidates(found);
+        setCandidates(ranked);
         setSearchError(
-          found.length === 0
+          ranked.length === 0
             ? "No cards matched that name. Edit it and press Find."
             : "",
         );

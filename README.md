@@ -55,6 +55,10 @@ npm run preview    # serve the build
    and the printing is out. The live chip narrates progress ("Archeops · 3 possibilities left") and
    the scan locks in by itself once one printing is certain. Pan across the card and it fills in
    the missing facts. Voting across frames means one misread never sinks the identification.
+   The artwork window is also matched visually — perceptual hash + colour histogram of the photo
+   against each candidate's printed art — which separates alternate arts of the same card that
+   text alone cannot. (A pretrained-embedding index, e.g. MobileCLIP nearest-neighbour over
+   precomputed card embeddings, is the heavier, more accurate version of the same idea.)
 
 OCR is the fragile part: glare, shadows and tilting are the usual reasons a scan misses. The name is
 always editable and the full database search is one tap away, so a failed scan costs a second.

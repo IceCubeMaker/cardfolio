@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CardInfo, Condition, Currency } from "./types";
 import { fetchCardsByIds } from "./lib/api";
 import {
   addCard,
+  applyCardData,
   applyPrices,
   clearAll,
   findEntry,
@@ -61,6 +62,23 @@ export default function App() {
 
   const notify = useCallback((text: string) => {
     setToast({ id: Date.now() + Math.random(), text });
+  }, []);
+
+  // Backfill finish data on entries saved before finish pricing existed,
+  // so every card gets its Finish picker. Runs once per load, silently.
+  const backfilledRef = useRef(false);
+  useEffect(() => {
+    if (backfilledRef.current) return;
+    backfilledRef.current = true;
+    const missing = items.filter((item) => !item.card.finishes?.length);
+    if (missing.length === 0) return;
+    void fetchCardsByIds(missing.map((item) => item.card.id))
+      .then((fresh) => {
+        if (fresh.length > 0) applyCardData(fresh);
+      })
+      .catch(() => undefined);
+    // Intentionally run once with the initially loaded collection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Deep links: ?view=scan, ?card=<uid>, ?open=settings|search

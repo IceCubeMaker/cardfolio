@@ -37,6 +37,9 @@ export function CardSheet({
     CONDITIONS.find((c) => c.value === item.condition) ?? CONDITIONS[0];
   const adjusted =
     price != null ? price * CONDITION_FACTOR[item.condition] : undefined;
+  const inferredFinish = /holo/i.test(card.rarity ?? "")
+    ? "holofoil"
+    : "normal";
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -164,7 +167,22 @@ export function CardSheet({
                 })}
               </select>
             </div>
-          ) : null}
+          ) : (
+            <div className="sheet-row">
+              <label className="field-label" htmlFor="finish-select">
+                Finish
+              </label>
+              <select
+                id="finish-select"
+                value={inferredFinish}
+                onChange={(event) => onFinish(event.target.value)}
+              >
+                <option value={inferredFinish}>
+                  {inferredFinish === "holofoil" ? "Holofoil" : "Normal"}
+                </option>
+              </select>
+            </div>
+          )}
 
           <p className="est">
             {condition.note}. Estimated value for this condition:{" "}

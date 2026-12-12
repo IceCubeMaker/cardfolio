@@ -230,6 +230,24 @@ export function setFinish(uid: string, finish: string): void {
   });
 }
 
+/**
+ * Merges fresh card data (used to backfill finishes on entries saved before
+ * finish pricing existed) without pretending prices were just refreshed.
+ */
+export function applyCardData(fresh: CardInfo[]): number {
+  const byId = new Map(fresh.map((card) => [card.id, card]));
+  if (byId.size === 0) return 0;
+  let updated = 0;
+  const items = state.items.map((item) => {
+    const freshCard = byId.get(item.card.id);
+    if (!freshCard) return item;
+    updated += 1;
+    return { ...item, card: mergeCard(item.card, freshCard) };
+  });
+  if (updated > 0) commit({ ...state, items });
+  return updated;
+}
+
 export function removeCard(uid: string): void {
   commit({ ...state, items: state.items.filter((item) => item.uid !== uid) });
 }

@@ -182,3 +182,22 @@ describe("progressHint", () => {
     expect(progressHint(emptyEvidence(), null)).toBe("Looking for a card…");
   });
 });
+
+describe("visual bonus", () => {
+  it("artwork similarity can tip an undecided pool to a decision", () => {
+    const evidence = evidenceFrom({ name: "Archeops" });
+    const plain = scoreCandidates([a, b], evidence);
+    expect(isDecided(plain)).toBe(false);
+
+    const visual = new Map([
+      ["a", 0.95],
+      ["b", 0.2],
+    ]);
+    const scored = scoreCandidates([a, b], evidence, visual);
+    const top = scored.find((s) => s.card.id === "a");
+    expect(top?.reasons).toContain("artwork");
+    expect(top?.score).toBeGreaterThan(
+      (scored.find((s) => s.card.id === "b")?.score ?? 0) + 25,
+    );
+  });
+});

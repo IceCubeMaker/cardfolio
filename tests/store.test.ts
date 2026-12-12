@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { CardInfo } from "../src/types";
 import {
   addCard,
+  applyCardData,
   applyPrices,
   getSnapshot,
   importJson,
@@ -124,5 +125,18 @@ describe("collection store", () => {
     addCard(withFinishes, { finish: "normal" });
     setCondition(holo.uid, "LP");
     expect(getSnapshot().items).toHaveLength(2);
+  });
+
+  it("backfills finishes onto pre-finish entries without touching the price timestamp", () => {
+    addCard(card("base1-4"));
+    expect(getSnapshot().items[0].card.finishes).toBeUndefined();
+    const updated = applyCardData([
+      card("base1-4", {
+        finishes: [{ id: "holofoil", label: "Holofoil", usd: 100 }],
+      }),
+    ]);
+    expect(updated).toBe(1);
+    expect(getSnapshot().items[0].card.finishes?.[0]?.id).toBe("holofoil");
+    expect(getSnapshot().pricesUpdatedAt).toBeNull();
   });
 });

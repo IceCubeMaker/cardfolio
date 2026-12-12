@@ -205,6 +205,7 @@ function stageOf(card: CardDetail): string | undefined {
 export function scoreCandidates(
   pool: CardDetail[],
   evidence: Evidence,
+  visualScores?: Map<string, number>,
 ): ScoredCandidate[] {
   const seen = summarizeEvidence(evidence);
 
@@ -319,6 +320,13 @@ export function scoreCandidates(
         score += Math.min(30, hits * 15);
         reasons.push("attack");
       }
+    }
+
+    const visual = visualScores?.get(card.id);
+    if (visual != null) {
+      score += Math.round(visual * 45);
+      if (visual >= 0.55) reasons.push("artwork");
+      else if (visual < 0.25) score -= 10;
     }
 
     return { card, score, eliminated, reasons };
