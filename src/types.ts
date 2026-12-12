@@ -118,6 +118,8 @@ export interface Observation {
   resistance?: string;
   copyrightYear?: number;
   level?: number;
+  /** Frame quality weight (0..1) applied to every vote from this observation. */
+  weight?: number;
 }
 
 export type StageLabel = "Basic" | "Stage 1" | "Stage 2";

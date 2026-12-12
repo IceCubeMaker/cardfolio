@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CardInfo, CardDetail, Currency, SetLite } from "../types";
+import type {
+  CardInfo,
+  CardDetail,
+  Currency,
+  Observation,
+  SetLite,
+} from "../types";
 import {
   fetchCardsByIds,
   getSetNames,
@@ -38,10 +44,12 @@ import {
 } from "../lib/visual";
 import {
   cropToCanvas,
+  frameSharpness,
   frameSignature,
   imageToCanvas,
   observeCanvas,
   prewarmOcr,
+  resetOcrWorker,
   scanCanvas,
   type ScanGuess,
 } from "../lib/scan";
@@ -147,6 +155,9 @@ export function Scan({
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
   const modelChipShownRef = useRef(false);
+  const parallelOkRef = useRef(true);
+  const attemptStartedRef = useRef(0);
+  const attemptsRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -287,16 +298,15 @@ export function Scan({
    * Otherwise the live chip narrates what has been seen and what is left.
    */
   const autoObserve = useCallback(
-    async (canvas: HTMLCanvasElement, token: number) => {
+    async (canvas: HTMLCanvasElement, token: number, quality = 1) => {
       // Start OCR right away, in parallel with the embedding pass below
       // (different worker threads). If embeddings present results first,
-      // the OCR result is simply ignored via the token check.
-      const ocrPromise = observeCanvas(
-        canvas,
-        () => undefined,
-        setsRef.current,
-      );
-      void ocrPromise.catch(() => undefined);
+      // the OCR result is simply ignored via the token check. After any
+      // OCR hang we drop back to sequential attempts (parallelOkRef).
+      const ocrPromise = parallelOkRef.current
+        ? observeCanvas(canvas, () => undefined, setsRef.current)
+        : null;
+      void ocrPromise?.catch(() => undefined);
 
       // Embedding pass first: track each candidate's BEST cosine across
       // recent frames — semi-OK pictures add up instead of waiting for
@@ -306,7 +316,10 @@ export function Scan({
       const readyNow = peekReadyEmbeddings();
       if (readyNow) {
         try {
-          photoVec = await embedCanvas(canvas, readyNow.session);
+          photoVec = await withTimeout(
+            embedCanvas(canvas, readyNow.session),
+            3000,
+          ).catch(() => null);
           if (photoVec && tokenRef.current === token) {
             const seq = (attemptSeqRef.current += 1);
             const hits = searchIndex(photoVec, readyNow.index, 10);
@@ -326,20 +339,25 @@ export function Scan({
               .slice(0, 3)
               .map(([id, v]) => ({ id, score: v.score }));
             const topNow = hits[0];
-            if (
+            const useBest = Boolean(
               best[0] &&
               best[0].score >= 0.62 &&
               topNow &&
               topNow.score >= 0.55 &&
-              best[0].id === topNow.id
-            ) {
-              const fresh = await fetchCardsByIds(best.map((h) => h.id));
+              best[0].id === topNow.id,
+            );
+            const useCurrent = Boolean(topNow && topNow.score >= 0.72);
+            if (useBest || useCurrent) {
+              const list = useBest
+                ? best
+                : hits.slice(0, 3).map((h) => ({ id: h.id, score: h.score }));
+              const fresh = await fetchCardsByIds(list.map((h) => h.id));
               if (tokenRef.current !== token) return;
               const byId = new Map(fresh.map((c) => [c.id, c]));
-              const pairs = best
+              const pairs = list
                 .map((hit) => ({ hit, card: byId.get(hit.id) }))
                 .filter(
-                  (p): p is { hit: (typeof best)[number]; card: CardInfo } =>
+                  (p): p is { hit: (typeof list)[number]; card: CardInfo } =>
                     Boolean(p.card),
                 );
               if (pairs.length > 0) {
@@ -377,7 +395,25 @@ export function Scan({
         if (tokenRef.current !== token) return;
       }
 
-      const { guess: parsed, observation } = await ocrPromise;
+      let parsed: ScanGuess;
+      let observation: Observation;
+      try {
+        const settled = await withTimeout(
+          ocrPromise ?? observeCanvas(canvas, () => undefined, setsRef.current),
+          8000,
+        );
+        parsed = settled.guess;
+        observation =
+          quality < 1
+            ? { ...settled.observation, weight: quality }
+            : settled.observation;
+      } catch {
+        // Hung or crashed OCR: recycle the worker, go sequential, retry next tick.
+        parallelOkRef.current = false;
+        void resetOcrWorker();
+        return;
+      }
+      attemptsRef.current += 1;
       if (tokenRef.current !== token) return;
 
       // No readable name? Ask the embedding index (nearest neighbour).
@@ -543,8 +579,12 @@ export function Scan({
       const hint = progressHint(evidenceRef.current, scored);
 
       const presentTop = scored ? presentationTop(scored) : null;
-      if (scored && presentTop) {
-        const top = presentTop;
+      const forcedTop =
+        !presentTop && scored && attemptsRef.current >= 3
+          ? scored.find((c) => !c.eliminated)
+          : undefined;
+      if (scored && (presentTop || forcedTop)) {
+        const top = presentTop ?? forcedTop;
         if (top) {
           const lockedGuess: ScanGuess = {
             name: top.card.name,
@@ -596,7 +636,7 @@ export function Scan({
   );
 
   const performScan = useCallback(
-    async (canvas: HTMLCanvasElement, manual: boolean) => {
+    async (canvas: HTMLCanvasElement, manual: boolean, quality = 1) => {
       prewarmEmbeddings();
       if (manual) tokenRef.current += 1; // invalidate any in-flight auto attempt
       while (busyRef.current && manual) {
@@ -604,6 +644,7 @@ export function Scan({
       }
       if (busyRef.current) return;
       busyRef.current = true;
+      attemptStartedRef.current = Date.now();
       const token = tokenRef.current;
 
       if (manual) {
@@ -620,7 +661,7 @@ export function Scan({
 
       try {
         if (!manual) {
-          await autoObserve(canvas, token);
+          await autoObserve(canvas, token, quality);
           return;
         }
         let parsed = await scanCanvas(canvas, (label, pct) => {
@@ -775,6 +816,14 @@ export function Scan({
 
     const tick = async () => {
       if (cancelled) return;
+      // Watchdog: a hung attempt (dead OCR worker) must never freeze scanning.
+      if (busyRef.current && Date.now() - attemptStartedRef.current > 12000) {
+        tokenRef.current += 1;
+        busyRef.current = false;
+        parallelOkRef.current = false;
+        void resetOcrWorker();
+        setScanning(false);
+      }
       const canvas = grabGuideCanvas();
       if (canvas) {
         const sig = frameSignature(canvas);
@@ -791,20 +840,31 @@ export function Scan({
         } else {
           modelChipShownRef.current = false;
         }
+        const sharp = frameSharpness(canvas);
         const now = Date.now();
         const sinceLast = now - lastAttemptRef.current;
-        const due = sinceLast >= 700;
-        if (due && !busyRef.current) {
+        if (sharp >= 4.5 && sinceLast >= 700 && !busyRef.current) {
+          const quality = Math.max(0.35, Math.min(1, sharp / 13));
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;
           setScanning(true);
           try {
-            await performScan(canvas, false);
+            await performScan(canvas, false, quality);
           } catch {
             /* a failed attempt just retries on the next tick */
           }
           setScanning(false);
           if (cancelled) return;
+        } else if (sharp < 4.5 && sinceLast >= 700) {
+          setLiveGuess((prev) =>
+            prev?.name
+              ? prev
+              : {
+                  name: "",
+                  matched: false,
+                  info: "Hold steady — image is blurry",
+                },
+          );
         }
       }
       timer = window.setTimeout(() => void tick(), 300);
@@ -907,6 +967,8 @@ export function Scan({
     evidenceRef.current = emptyEvidence();
     bestCosRef.current.clear();
     attemptSeqRef.current = 0;
+    attemptsRef.current = 0;
+    parallelOkRef.current = true;
     poolRef.current = null;
     poolNameRef.current = "";
     setPreview(null);

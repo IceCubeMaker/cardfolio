@@ -79,6 +79,16 @@ describe("evidence accumulation", () => {
     );
     expect(summarizeEvidence(evidence).name).toBe("Archeops");
   });
+
+  it("weights votes by frame quality", () => {
+    const evidence = evidenceFrom(
+      { name: "Archeops", weight: 1 },
+      { name: "Archseops", weight: 0.35 },
+      { name: "Archseops", weight: 0.35 },
+    );
+    // 1.0 sharp vote beats 0.7 of blurry misreads.
+    expect(summarizeEvidence(evidence).name).toBe("Archeops");
+  });
 });
 
 describe("scoreCandidates + isDecided", () => {

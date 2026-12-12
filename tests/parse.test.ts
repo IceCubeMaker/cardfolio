@@ -96,6 +96,17 @@ describe("parseScan", () => {
     expect(cleanCardName("Gengar VMAX")).toBe("Gengar VMAX");
     expect(cleanCardName("Charizard GX")).toBe("Charizard GX");
   });
+
+  it("exposes the chosen name line's OCR confidence", () => {
+    const guess = parseScan(
+      ocr({
+        text: "Dedenne\nHP 70",
+        lines: [{ text: "Dedenne", top: 90, height: 70, confidence: 61 }],
+      }),
+    );
+    expect(guess.name).toBe("Dedenne");
+    expect(guess.confidence).toBe(61);
+  });
 });
 
 describe("cleanCardName", () => {

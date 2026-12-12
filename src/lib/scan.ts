@@ -57,6 +57,61 @@ export function prewarmOcr(onProgress: ProgressFn): void {
   });
 }
 
+/**
+ * Terminates the OCR worker (e.g. after a hung recognize). The next
+ * recognize call transparently creates a fresh worker.
+ */
+export async function resetOcrWorker(): Promise<void> {
+  const pending = workerPromise;
+  workerPromise = null;
+  progressSink = null;
+  if (!pending) return;
+  try {
+    const worker = await pending;
+    await worker.terminate();
+  } catch {
+    /* already dead */
+  }
+}
+
+/**
+ * Edge-energy sharpness of a frame (mean Sobel-ish gradient on a 160x120
+ * reduction). Clean card photos score ~13-17, motion-blurred ones < 5 —
+ * used to skip garbage frames and weight evidence votes.
+ */
+export function frameSharpness(source: HTMLCanvasElement): number {
+  try {
+    const w = 160;
+    const h = 120;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return 99;
+    ctx.drawImage(source, 0, 0, w, h);
+    const { data } = ctx.getImageData(0, 0, w, h);
+    const gray = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < data.length; i += 4, j++) {
+      gray[j] = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+    }
+    let gx = 0;
+    let gy = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 1; x < w; x++) {
+        gx += Math.abs(gray[y * w + x] - gray[y * w + x - 1]);
+      }
+    }
+    for (let y = 1; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        gy += Math.abs(gray[y * w + x] - gray[(y - 1) * w + x]);
+      }
+    }
+    return (gx / (h * (w - 1)) + gy / ((h - 1) * w)) / 2;
+  } catch {
+    return 99;
+  }
+}
+
 export async function recognize(
   canvas: HTMLCanvasElement,
   onProgress: ProgressFn,
@@ -320,22 +375,35 @@ export async function observeCanvas(
 
   let stripName: string | null = null;
   let stripObs: Observation | null = null;
-  if (!fullGuess.name) {
+  let stripConfidence: number | undefined;
+  if (!fullGuess.name || (fullGuess.confidence ?? 100) < 70) {
     onProgress("Reading the card name", 0.5);
     const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
     const stripResult = await recognize(nameStrip, onProgress, "6");
-    stripName = parseScan(stripResult).name || null;
+    const stripGuess = parseScan(stripResult);
+    stripName = stripGuess.name || null;
+    stripConfidence = stripGuess.confidence;
     stripObs = extractFeatures(stripResult, sets, stripName ?? undefined);
   }
 
-  let guess = mergeScanGuess(fullGuess, stripName, fullResult.text);
+  let guess = mergeScanGuess(
+    fullGuess,
+    stripName,
+    fullResult.text,
+    stripConfidence,
+  );
   let numberObs: Observation | null = null;
 
   if (!guess.number) {
     onProgress("Reading the card number", 0.7);
     const numberStrip = preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
     const numberResult = await recognize(numberStrip, onProgress, "6");
-    guess = mergeScanGuess(fullGuess, stripName, numberResult.text);
+    guess = mergeScanGuess(
+      fullGuess,
+      stripName,
+      numberResult.text,
+      stripConfidence,
+    );
     numberObs = extractFeatures(numberResult, sets, guess.name);
   }
 

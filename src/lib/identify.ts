@@ -75,28 +75,30 @@ export function addObservation(evidence: Evidence, obs: Observation): Evidence {
     levels: { ...evidence.levels },
   };
 
-  if (obs.name) bump(next.names, obs.name.trim());
-  if (obs.number) bump(next.numbers, obs.number.toUpperCase());
+  const w = obs.weight != null && obs.weight > 0 ? obs.weight : 1;
+  if (obs.name) bump(next.names, obs.name.trim(), w);
+  if (obs.number) bump(next.numbers, obs.number.toUpperCase(), w);
   if (obs.numberPrefix)
-    bump(next.numberPrefixes, obs.numberPrefix.toUpperCase());
+    bump(next.numberPrefixes, obs.numberPrefix.toUpperCase(), w);
   if (obs.setId) {
-    bump(next.sets, obs.setId);
+    bump(next.sets, obs.setId, w);
     if (obs.setName) next.setNames[obs.setId] = obs.setName;
   }
-  if (obs.artist) bump(next.artists, normalizeKey(obs.artist));
-  if (obs.hp) bump(next.hps, String(obs.hp));
-  if (obs.pokedexNo) bump(next.pokedexNos, String(obs.pokedexNo));
-  if (obs.stage) bump(next.stages, obs.stage);
-  if (obs.evolvesFrom) bump(next.evolvesFrom, normalizeKey(obs.evolvesFrom));
+  if (obs.artist) bump(next.artists, normalizeKey(obs.artist), w);
+  if (obs.hp) bump(next.hps, String(obs.hp), w);
+  if (obs.pokedexNo) bump(next.pokedexNos, String(obs.pokedexNo), w);
+  if (obs.stage) bump(next.stages, obs.stage, w);
+  if (obs.evolvesFrom) bump(next.evolvesFrom, normalizeKey(obs.evolvesFrom), w);
   for (const phrase of obs.attacks ?? [])
-    bump(next.attacks, normalizeKey(phrase));
+    bump(next.attacks, normalizeKey(phrase), w);
   for (const hit of obs.attackDamages ?? [])
-    bump(next.attackDamages, `${normalizeKey(hit.name)}|${hit.damage}`);
-  for (const word of obs.flavorWords ?? []) bump(next.flavorWords, word);
-  if (obs.weakness) bump(next.weaknesses, obs.weakness);
-  if (obs.resistance) bump(next.resistances, obs.resistance);
-  if (obs.copyrightYear) bump(next.copyrightYears, String(obs.copyrightYear));
-  if (obs.level) bump(next.levels, String(obs.level));
+    bump(next.attackDamages, `${normalizeKey(hit.name)}|${hit.damage}`, w);
+  for (const word of obs.flavorWords ?? []) bump(next.flavorWords, word, w);
+  if (obs.weakness) bump(next.weaknesses, obs.weakness, w);
+  if (obs.resistance) bump(next.resistances, obs.resistance, w);
+  if (obs.copyrightYear)
+    bump(next.copyrightYears, String(obs.copyrightYear), w);
+  if (obs.level) bump(next.levels, String(obs.level), w);
 
   return next;
 }

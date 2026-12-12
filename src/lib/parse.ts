@@ -26,6 +26,8 @@ export interface ScanGuess {
   alternates: string[];
   number?: string;
   total?: string;
+  /** OCR confidence of the chosen name line (0-100), when known. */
+  confidence?: number;
   /** Raw OCR text, shown under a "what the camera saw" toggle. */
   raw: string;
 }
@@ -126,6 +128,7 @@ export function mergeScanGuess(
   full: ScanGuess,
   stripName: string | null,
   numberText: string,
+  stripConfidence?: number,
 ): ScanGuess {
   const fromStrip = stripName ? cleanCardName(stripName) : "";
   const candidates = [fromStrip, full.name, ...full.alternates]
@@ -143,6 +146,8 @@ export function mergeScanGuess(
     alternates: candidates.slice(1, 3),
     number: found?.number ?? full.number,
     total: found?.total ?? full.total,
+    confidence:
+      fromStrip && name === fromStrip ? stripConfidence : full.confidence,
     raw: full.raw,
   };
 }
@@ -198,6 +203,7 @@ export function parseScan(result: OcrResult): ScanGuess {
     alternates: names.slice(1),
     number,
     total,
+    confidence: ranked[0]?.confidence,
     raw,
   };
 }
