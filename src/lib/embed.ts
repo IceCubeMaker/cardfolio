@@ -19,8 +19,8 @@ export interface EmbeddingIndex {
   ids: string[];
   names: string[];
   dim: number;
-  /** Raw uint16 view over the float16 matrix (header skipped). */
-  data: Uint16Array;
+  /** Decoded float32 matrix, rows L2-normalised (converted once at load). */
+  data: Float32Array;
   byId: Map<string, number>;
 }
 
@@ -47,6 +47,7 @@ const WASM_PATHS = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
 let sessionPromise: Promise<EmbeddingSession> | null = null;
 let indexPromise: Promise<EmbeddingIndex> | null = null;
+let cachedReady: ReadyEmbeddings | null = null;
 
 function modelUrl(): string {
   return `${import.meta.env.BASE_URL}models/vision_model.onnx`;
@@ -93,7 +94,9 @@ async function loadIndex(): Promise<EmbeddingIndex> {
   if (dim !== DIM || count !== meta.ids.length) {
     throw new Error("Embedding index malformed");
   }
-  const data = new Uint16Array(buffer, 8);
+  const raw = new Uint16Array(buffer, 8);
+  const data = new Float32Array(count * dim);
+  for (let i = 0; i < raw.length; i++) data[i] = halfToFloat(raw[i]);
   const byId = new Map<string, number>();
   meta.ids.forEach((id, i) => byId.set(id, i));
   return { ids: meta.ids, names: meta.names, dim, data, byId };
@@ -115,6 +118,18 @@ export function prewarmEmbeddings(): void {
   }
   void sessionPromise.catch(() => undefined);
   void indexPromise.catch(() => undefined);
+  void Promise.all([sessionPromise, indexPromise])
+    .then(([session, index]) => {
+      cachedReady = { session, index };
+    })
+    .catch(() => {
+      cachedReady = null;
+    });
+}
+
+/** Non-blocking: returns the loaded session+index, or null if not ready yet. */
+export function peekReadyEmbeddings(): ReadyEmbeddings | null {
+  return cachedReady;
 }
 
 /** Resolves when embeddings are ready, or null after the timeout. */
@@ -158,7 +173,7 @@ function cosineWithRow(
   const base = row * index.dim;
   let dot = 0;
   for (let i = 0; i < index.dim; i++) {
-    dot += query[i] * halfToFloat(index.data[base + i]);
+    dot += query[i] * index.data[base + i];
   }
   return dot;
 }

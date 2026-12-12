@@ -13,7 +13,7 @@ function makeIndex(rows: Float32Array[]): EmbeddingIndex {
   const names = rows.map((_, i) => `Card ${i}`);
   const flat = new Float32Array(rows.length * DIM);
   rows.forEach((row, r) => flat.set(row, r * DIM));
-  const data = new Uint16Array(new Float16Array(flat).buffer);
+  const data = flat;
   return {
     ids,
     names,

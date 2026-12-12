@@ -23,8 +23,8 @@ import {
   calibrateCosine,
   candidateCosines,
   embedCanvas,
+  peekReadyEmbeddings,
   prewarmEmbeddings,
-  readyEmbeddings,
   searchIndex,
 } from "../lib/embed";
 import {
@@ -282,6 +282,66 @@ export function Scan({
    */
   const autoObserve = useCallback(
     async (canvas: HTMLCanvasElement, token: number) => {
+      // Instant lock: one embedding pass identifies most cards before OCR
+      // even runs. Only when the winner is clear — ambiguous cases
+      // (same-art reprints) fall through to the evidence pipeline below.
+      let photoVec: Float32Array | null = null;
+      const readyNow = peekReadyEmbeddings();
+      if (readyNow) {
+        try {
+          photoVec = await embedCanvas(canvas, readyNow.session);
+          if (photoVec && tokenRef.current === token) {
+            const hits = searchIndex(photoVec, readyNow.index, 3);
+            const [top, second] = hits;
+            if (
+              top &&
+              top.score >= 0.84 &&
+              (!second || top.score - second.score >= 0.025)
+            ) {
+              const fresh = await fetchCardsByIds(hits.map((h) => h.id));
+              if (tokenRef.current !== token) return;
+              const byId = new Map(fresh.map((c) => [c.id, c]));
+              const pairs = hits
+                .map((hit) => ({ hit, card: byId.get(hit.id) }))
+                .filter(
+                  (p): p is { hit: (typeof hits)[number]; card: CardInfo } =>
+                    Boolean(p.card),
+                );
+              if (pairs.length > 0) {
+                setPreview(canvas.toDataURL("image/jpeg", 0.86));
+                setGuess({
+                  name: pairs[0].card.name,
+                  alternates: [],
+                  number: pairs[0].card.number,
+                  raw: "",
+                });
+                setNameInput(pairs[0].card.name);
+                setCandidates(
+                  pairs.map((p) => ({
+                    card: p.card,
+                    score: p.hit.score,
+                    reason: `artwork ${p.hit.score.toFixed(2)}`,
+                  })),
+                );
+                setSearchError("");
+                setAdded({});
+                setLiveGuess(null);
+                setPhase("results");
+                try {
+                  navigator.vibrate?.(25);
+                } catch {
+                  /* unsupported */
+                }
+                return;
+              }
+            }
+          }
+        } catch {
+          /* fall through to the OCR evidence pipeline */
+        }
+        if (tokenRef.current !== token) return;
+      }
+
       const { guess: parsed, observation } = await observeCanvas(
         canvas,
         () => undefined,
@@ -291,12 +351,11 @@ export function Scan({
 
       // No readable name? Ask the embedding index (nearest neighbour).
       let workingObs = observation;
-      let photoVec: Float32Array | null = null;
       if (!workingObs.name) {
         try {
-          const ready = await readyEmbeddings(2000);
+          const ready = peekReadyEmbeddings();
           if (ready) {
-            photoVec = await embedCanvas(canvas, ready.session);
+            photoVec ??= await embedCanvas(canvas, ready.session);
             if (photoVec && tokenRef.current === token) {
               const hits = searchIndex(photoVec, ready.index, 1);
               if (hits[0] && hits[0].score >= 0.8) {
@@ -335,7 +394,7 @@ export function Scan({
       // embedding index name the card from the picture instead.
       if (!poolRef.current && summary.name) {
         try {
-          const ready = await readyEmbeddings(2000);
+          const ready = peekReadyEmbeddings();
           if (ready) {
             photoVec ??= await embedCanvas(canvas, ready.session);
             if (photoVec && tokenRef.current === token) {
@@ -390,7 +449,7 @@ export function Scan({
           if (leaders.length > 1) {
             let visual: Map<string, number> | null = null;
             try {
-              const ready = await readyEmbeddings(2000);
+              const ready = peekReadyEmbeddings();
               if (ready) {
                 photoVec ??= await embedCanvas(canvas, ready.session);
                 if (photoVec) {
@@ -490,6 +549,7 @@ export function Scan({
 
   const performScan = useCallback(
     async (canvas: HTMLCanvasElement, manual: boolean) => {
+      prewarmEmbeddings();
       if (manual) tokenRef.current += 1; // invalidate any in-flight auto attempt
       while (busyRef.current && manual) {
         await new Promise((resolve) => window.setTimeout(resolve, 120));
@@ -543,7 +603,7 @@ export function Scan({
         try {
           let visual: Map<string, number> | null = null;
           try {
-            const ready = await readyEmbeddings(2500);
+            const ready = peekReadyEmbeddings();
             if (ready && found.length > 1) {
               const vec = await embedCanvas(canvas, ready.session);
               if (vec) {
@@ -597,7 +657,7 @@ export function Scan({
         // Text lookup found nothing (garbled OCR): identify by artwork.
         if (ranked.length === 0) {
           try {
-            const ready = await readyEmbeddings(3000);
+            const ready = peekReadyEmbeddings();
             if (ready) {
               const vec = await embedCanvas(canvas, ready.session);
               if (vec && tokenRef.current === token) {
@@ -676,7 +736,7 @@ export function Scan({
         const changed = lastAttemptSigRef.current
           ? meanAbsDiff(lastAttemptSigRef.current, sig) > 2.5
           : true;
-        const due = sinceLast >= 1800 && (changed || sinceLast > 4500);
+        const due = sinceLast >= 900 && (changed || sinceLast > 4500);
         if (due && !busyRef.current) {
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;

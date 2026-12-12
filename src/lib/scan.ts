@@ -311,15 +311,23 @@ export async function observeCanvas(
   onProgress: ProgressFn,
   sets: SetLite[],
 ): Promise<ScanObservation> {
-  onProgress("Reading the card name", 0.15);
-  const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
-  const stripResult = await recognize(nameStrip, onProgress, "6");
-  const stripGuess = parseScan(stripResult);
-  const stripName = stripGuess.name || null;
-
-  onProgress("Reading the card", 0.4);
+  // Full frame first: it usually carries name, number and features in one
+  // pass. Focused strips only run as rescue when something is missing —
+  // that is what makes the common case fast.
+  onProgress("Reading the card", 0.2);
   const fullResult = await recognize(preprocessCanvas(canvas), onProgress);
   const fullGuess = parseScan(fullResult);
+
+  let stripName: string | null = null;
+  let stripObs: Observation | null = null;
+  if (!fullGuess.name) {
+    onProgress("Reading the card name", 0.5);
+    const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
+    const stripResult = await recognize(nameStrip, onProgress, "6");
+    stripName = parseScan(stripResult).name || null;
+    stripObs = extractFeatures(stripResult, sets, stripName ?? undefined);
+  }
+
   let guess = mergeScanGuess(fullGuess, stripName, fullResult.text);
   let numberObs: Observation | null = null;
 
@@ -332,10 +340,9 @@ export async function observeCanvas(
   }
 
   const observation = extractFeatures(fullResult, sets, guess.name);
-  const stripObs = extractFeatures(stripResult, sets, guess.name);
   if (!observation.artist)
-    observation.artist = stripObs.artist ?? numberObs?.artist;
-  if (!observation.hp && stripObs.hp) observation.hp = stripObs.hp;
+    observation.artist = stripObs?.artist ?? numberObs?.artist;
+  if (!observation.hp && stripObs?.hp) observation.hp = stripObs.hp;
   if (!observation.numberPrefix)
     observation.numberPrefix = numberObs?.numberPrefix;
   if (guess.name) observation.name = guess.name;
