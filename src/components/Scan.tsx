@@ -1,12 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CardInfo, Currency } from "../types";
-import { searchCardsByName } from "../lib/api";
+import type { CardInfo, CardDetail, Currency, SetLite } from "../types";
+import {
+  getSetNames,
+  searchCardsByName,
+  searchCardsDetailed,
+} from "../lib/api";
 import { rankCandidates, type MatchCandidate } from "../lib/match";
+import {
+  addObservation,
+  emptyEvidence,
+  isDecided,
+  progressHint,
+  scoreCandidates,
+  summarizeEvidence,
+  topVote,
+  type Evidence,
+  type ScoredCandidate,
+} from "../lib/identify";
 import {
   cropToCanvas,
   frameSignature,
   imageToCanvas,
   meanAbsDiff,
+  observeCanvas,
   prewarmOcr,
   scanCanvas,
   type ScanGuess,
@@ -94,6 +110,7 @@ export function Scan({
     name: string;
     number?: string;
     matched: boolean;
+    info?: string;
   } | null>(null);
   const [torchOn, setTorchOn] = useState(false);
 
@@ -103,6 +120,10 @@ export function Scan({
   const lastAttemptRef = useRef(0);
   const lastKeyRef = useRef("");
   const lookupCacheRef = useRef(new Map<string, MatchCandidate[]>());
+  const evidenceRef = useRef<Evidence>(emptyEvidence());
+  const poolRef = useRef<CardDetail[] | null>(null);
+  const poolNameRef = useRef("");
+  const setsRef = useRef<SetLite[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -147,6 +168,10 @@ export function Scan({
         setPhase("live");
         // Fetch the OCR engine while the user lines up the first card.
         prewarmOcr(() => undefined);
+        // Set names let the identifier recognise set logos in OCR text.
+        void getSetNames().then((sets) => {
+          setsRef.current = sets;
+        });
       } catch (err) {
         if (cancelled) return;
         setError(describeCameraError(err));
@@ -231,6 +256,98 @@ export function Scan({
    * Auto (live loop): only locks in when a candidate matches confidently;
    * otherwise it just updates the live "detected" chip and keeps watching.
    */
+  /**
+   * One auto-scan attempt: fold this frame's features into the accumulated
+   * evidence, eliminate candidates, and only lock in when isDecided().
+   * Otherwise the live chip narrates what has been seen and what is left.
+   */
+  const autoObserve = useCallback(
+    async (canvas: HTMLCanvasElement, token: number) => {
+      const { guess: parsed, observation } = await observeCanvas(
+        canvas,
+        () => undefined,
+        setsRef.current,
+      );
+      if (tokenRef.current !== token) return;
+
+      evidenceRef.current = addObservation(evidenceRef.current, observation);
+      const summary = summarizeEvidence(evidenceRef.current);
+      const nameVote = topVote(evidenceRef.current.names);
+
+      // (Re)fetch the candidate pool when the leading name changes.
+      if (
+        summary.name &&
+        summary.name.toLowerCase() !== poolNameRef.current.toLowerCase()
+      ) {
+        const votesNeeded = poolRef.current ? 2 : 1;
+        if ((nameVote?.votes ?? 0) >= votesNeeded) {
+          const wanted = summary.name;
+          const pool = await searchCardsDetailed(wanted, {
+            number: summary.number,
+          });
+          if (tokenRef.current !== token) return;
+          poolNameRef.current = wanted;
+          poolRef.current = pool.length > 0 ? pool : null;
+        }
+      }
+
+      const scored: ScoredCandidate[] | null = poolRef.current
+        ? scoreCandidates(poolRef.current, evidenceRef.current)
+        : null;
+      const hint = progressHint(evidenceRef.current, scored);
+
+      if (scored && isDecided(scored)) {
+        const top = scored.find((c) => !c.eliminated);
+        if (top) {
+          const lockedGuess: ScanGuess = {
+            name: top.card.name,
+            alternates: [],
+            number: summary.number ?? parsed.number,
+            total: parsed.total,
+            raw: parsed.raw,
+          };
+          setPreview(canvas.toDataURL("image/jpeg", 0.86));
+          setGuess(lockedGuess);
+          setNameInput(top.card.name);
+          setCandidates(
+            scored
+              .filter((c) => !c.eliminated)
+              .slice(0, 12)
+              .map((c) => ({
+                card: c.card,
+                score: Math.min(1, c.score / 100),
+                reason: c.reasons.join(" · ") || "matches",
+              })),
+          );
+          setSearchError("");
+          setAdded({});
+          setLiveGuess(null);
+          setPhase("results");
+          try {
+            navigator.vibrate?.(25);
+          } catch {
+            /* unsupported */
+          }
+          return;
+        }
+      }
+
+      const displayName = summary.name ?? parsed.name;
+      if (displayName) {
+        setLiveGuess({
+          name: displayName,
+          number: summary.number ?? parsed.number,
+          matched: Boolean(
+            scored?.find((c) => !c.eliminated)?.score &&
+            (scored?.find((c) => !c.eliminated)?.score ?? 0) >= 85,
+          ),
+          info: hint,
+        });
+      }
+    },
+    [],
+  );
+
   const performScan = useCallback(
     async (canvas: HTMLCanvasElement, manual: boolean) => {
       if (manual) tokenRef.current += 1; // invalidate any in-flight auto attempt
@@ -254,6 +371,10 @@ export function Scan({
       }
 
       try {
+        if (!manual) {
+          await autoObserve(canvas, token);
+          return;
+        }
         const parsed = await scanCanvas(canvas, (label, pct) => {
           if (manual) setProgress({ label, pct: pct ?? 0 });
         });
@@ -277,23 +398,7 @@ export function Scan({
         }
         if (tokenRef.current !== token) return;
 
-        const top = found[0];
-        const lockable = Boolean(
-          top && (top.score >= 0.9 || top.reason.includes("number")),
-        );
-
-        if (!manual) {
-          if (key === lastKeyRef.current) return;
-          lastKeyRef.current = key;
-          setLiveGuess({
-            name: parsed.name,
-            number: parsed.number,
-            matched: lockable,
-          });
-          if (!lockable) return;
-        }
-
-        // Lock in: freeze the frame and show candidates for confirmation.
+        // Manual scans always lock in: freeze the frame and show candidates.
         setPreview(canvas.toDataURL("image/jpeg", 0.86));
         setGuess(parsed);
         setNameInput(parsed.name);
@@ -321,7 +426,7 @@ export function Scan({
         if (manual) setScanning(false);
       }
     },
-    [lookup],
+    [autoObserve, lookup],
   );
 
   const capture = useCallback(async () => {
@@ -373,7 +478,16 @@ export function Scan({
 
   const toggleAutoScan = useCallback(() => {
     tokenRef.current += 1;
-    setAutoScan((value) => !value);
+    setAutoScan((value) => {
+      if (!value) {
+        // Turning auto-scan back on starts a fresh identification.
+        evidenceRef.current = emptyEvidence();
+        poolRef.current = null;
+        poolNameRef.current = "";
+        lastKeyRef.current = "";
+      }
+      return !value;
+    });
     setLiveGuess(null);
     lastSigRef.current = null;
   }, []);
@@ -443,6 +557,9 @@ export function Scan({
     tokenRef.current += 1;
     lastKeyRef.current = "";
     lastSigRef.current = null;
+    evidenceRef.current = emptyEvidence();
+    poolRef.current = null;
+    poolNameRef.current = "";
     setPreview(null);
     setGuess(null);
     setNameInput("");
@@ -509,7 +626,8 @@ export function Scan({
               )}
               <span>
                 {liveGuess
-                  ? `Detected: ${liveGuess.name}${liveGuess.number ? ` · ${liveGuess.number}` : ""}`
+                  ? (liveGuess.info ??
+                    `Detected: ${liveGuess.name}${liveGuess.number ? ` · ${liveGuess.number}` : ""}`)
                   : "Looking for a card…"}
               </span>
             </div>

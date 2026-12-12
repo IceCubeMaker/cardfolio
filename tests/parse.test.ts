@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cleanCardName,
   cleanNameLine,
+  extractFeatures,
   extractNumber,
   mergeScanGuess,
   parseScan,
@@ -160,5 +161,75 @@ describe("mergeScanGuess", () => {
       "",
     );
     expect(merged.alternates).toEqual([]);
+  });
+});
+
+describe("extractFeatures", () => {
+  const sets = [
+    { id: "swsh12", name: "Silver Tempest" },
+    { id: "base1", name: "Base" },
+  ];
+  const line = (text: string, top: number, height = 30) => ({
+    text,
+    top,
+    height,
+    confidence: 90,
+  });
+
+  it("pulls HP, artist, set logo, Pokédex №, stage and attacks from one frame", () => {
+    const obs = extractFeatures(
+      ocr({
+        text: "Archeops 150 HP\nSILVER TEMPEST\nAbility Primal Turbo\nSpeed Wing 120\nIllus. Hisao Naito SWSH272\nNO. 567 First Bird Pokemon",
+        height: 1200,
+        lines: [
+          line("Archeops 150 HP", 100, 60),
+          line("SILVER TEMPEST", 420, 44),
+          line("Stage 2", 60, 24),
+          line("Primal Turbo", 520, 28),
+          line("Speed Wing 120", 640, 28),
+          line("Illus. Hisao Naito", 1080, 20),
+          line("NO. 567 First Bird Pokemon HT. 4'7\"", 480, 18),
+        ],
+      }),
+      sets,
+      "Archeops",
+    );
+
+    expect(obs.hp).toBe(150);
+    expect(obs.artist).toBe("Hisao Naito");
+    expect(obs.setId).toBe("swsh12");
+    expect(obs.setName).toBe("Silver Tempest");
+    expect(obs.pokedexNo).toBe(567);
+    expect(obs.stage).toBe("Stage 2");
+    expect(obs.attacks).toContain("Primal Turbo");
+  });
+
+  it("captures a partial collector number when the full one is cut off", () => {
+    const obs = extractFeatures(
+      ocr({
+        text: "Illus. Hisao Naito SWSH27",
+        lines: [line("SWSH27", 1100, 20)],
+      }),
+      sets,
+    );
+    expect(obs.numberPrefix).toBe("SWSH27");
+    expect(obs.artist).toBe("Hisao Naito");
+  });
+
+  it("works partially: bottom-of-card frames still yield artist and number", () => {
+    const obs = extractFeatures(
+      ocr({
+        text: "weakness x2 resistance -30 retreat\nIllus. Hisao Naito\nSWSH272",
+        height: 1200,
+        lines: [
+          line("weakness x2 resistance -30 retreat", 900, 22),
+          line("Illus. Hisao Naito", 1080, 20),
+          line("SWSH272", 1120, 20),
+        ],
+      }),
+      sets,
+    );
+    expect(obs.artist).toBe("Hisao Naito");
+    expect(obs.attacks ?? []).not.toContain("weakness");
   });
 });

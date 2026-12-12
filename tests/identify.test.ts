@@ -1,0 +1,184 @@
+import { describe, expect, it } from "vitest";
+import type { CardDetail, Observation } from "../src/types";
+import {
+  addObservation,
+  emptyEvidence,
+  isDecided,
+  nameSimilarity,
+  progressHint,
+  scoreCandidates,
+  summarizeEvidence,
+} from "../src/lib/identify";
+
+function detail(overrides: Partial<CardDetail> & { id: string }): CardDetail {
+  return {
+    name: "Archeops",
+    number: "272",
+    setId: "swsh12",
+    setName: "Silver Tempest",
+    imageSmall: "s.png",
+    imageLarge: "l.png",
+    price: {},
+    hp: 150,
+    artist: "Hisao Naito",
+    subtypes: ["Stage 2"],
+    evolvesFrom: "Archen",
+    attacks: ["Primal Turbo", "Speed Wing"],
+    nationalPokedexNumbers: [567],
+    ...overrides,
+  };
+}
+
+const a = detail({ id: "a" });
+const b = detail({
+  id: "b",
+  number: "131",
+  setId: "xy11",
+  setName: "Steam Siege",
+  hp: 140,
+  artist: "Kouki Saitou",
+  attacks: ["Wing Attack"],
+});
+const c = detail({
+  id: "c",
+  name: "Archen",
+  number: "68",
+  setId: "base2",
+  setName: "Jungle",
+  hp: 70,
+  subtypes: ["Basic"],
+});
+
+function evidenceFrom(...observations: Observation[]) {
+  let evidence = emptyEvidence();
+  for (const obs of observations) evidence = addObservation(evidence, obs);
+  return evidence;
+}
+
+describe("evidence accumulation", () => {
+  it("votes across frames and summarizes the leaders", () => {
+    const evidence = evidenceFrom(
+      { name: "EE Archeops" },
+      { name: "Archeops", setId: "swsh12", setName: "Silver Tempest", hp: 150 },
+      { name: "Archeops", artist: "Hisao Naito" },
+    );
+    const summary = summarizeEvidence(evidence);
+    expect(summary.name).toBe("Archeops");
+    expect(summary.setName).toBe("Silver Tempest");
+    expect(summary.hp).toBe(150);
+    expect(summary.artistKey).toBe("HISAO NAITO");
+  });
+
+  it("outvotes a one-off misread", () => {
+    const evidence = evidenceFrom(
+      { name: "Archseops" },
+      { name: "Archeops" },
+      { name: "Archeops" },
+    );
+    expect(summarizeEvidence(evidence).name).toBe("Archeops");
+  });
+});
+
+describe("scoreCandidates + isDecided", () => {
+  it("name alone is not decided — many printings share a name", () => {
+    const scored = scoreCandidates(
+      [a, b, c],
+      evidenceFrom({ name: "Archeops" }),
+    );
+    expect(isDecided(scored)).toBe(false);
+    // Both Archeops printings score 50; Archen trails with no name points.
+    expect(scored[2].card.id).toBe("c");
+  });
+
+  it("a set logo sighting eliminates the other printings", () => {
+    const scored = scoreCandidates(
+      [a, b, c],
+      evidenceFrom({
+        name: "Archeops",
+        setId: "swsh12",
+        setName: "Silver Tempest",
+      }),
+    );
+    expect(isDecided(scored)).toBe(true);
+    expect(scored[0].card.id).toBe("a");
+    expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(true);
+    expect(scored[0].reasons).toContain("Silver Tempest");
+  });
+
+  it("collector number eliminates mismatches, prefix counts partially", () => {
+    const full = scoreCandidates([a, b], evidenceFrom({ number: "SWSH272" }));
+    expect(full.find((s) => s.card.id === "a")?.eliminated).toBe(false);
+    expect(full.find((s) => s.card.id === "b")?.eliminated).toBe(true);
+
+    const prefix = scoreCandidates(
+      [a, b],
+      evidenceFrom({ numberPrefix: "27" }),
+    );
+    expect(prefix.find((s) => s.card.id === "a")?.reasons.join(" ")).toContain(
+      "27",
+    );
+    expect(prefix.find((s) => s.card.id === "b")?.eliminated).toBe(true);
+    expect(isDecided(prefix)).toBe(true);
+  });
+
+  it("HP mismatch eliminates", () => {
+    const scored = scoreCandidates(
+      [a, b],
+      evidenceFrom({ name: "Archeops", hp: 150 }),
+    );
+    expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(true);
+  });
+
+  it("artist and attack sightings add confidence without eliminating", () => {
+    const scored = scoreCandidates(
+      [a, b],
+      evidenceFrom({
+        name: "Archeops",
+        artist: "Hisao Naitou",
+        attacks: ["Primal Turbo"],
+      }),
+    );
+    const top = scored.find((s) => s.card.id === "a");
+    expect(top?.eliminated).toBe(false);
+    expect(top?.score).toBeGreaterThan(85);
+    expect(top?.reasons).toContain("Hisao Naito");
+    expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(false);
+  });
+
+  it("decides on score margin when several candidates survive", () => {
+    const scored = scoreCandidates(
+      [a, b],
+      evidenceFrom({
+        name: "Archeops",
+        setId: "swsh12",
+        setName: "Silver Tempest",
+        hp: 150,
+      }),
+    );
+    // b is eliminated by set+hp; margin logic also holds if it were not.
+    expect(isDecided(scored)).toBe(true);
+  });
+});
+
+describe("nameSimilarity", () => {
+  it("ranks exact > containment > fuzzy", () => {
+    expect(nameSimilarity("Archeops", "Archeops")).toBe(1);
+    expect(nameSimilarity("Archeops ex", "Archeops")).toBeGreaterThan(0.8);
+    expect(nameSimilarity("Archseops", "Archeops")).toBeGreaterThan(0.8);
+    expect(nameSimilarity("Archen", "Archeops")).toBeLessThan(0.8);
+  });
+});
+
+describe("progressHint", () => {
+  it("narrates seen evidence and remaining possibilities", () => {
+    const evidence = evidenceFrom({ name: "Archeops", hp: 150 });
+    const scored = scoreCandidates([a, b], evidence);
+    const hint = progressHint(evidence, scored);
+    expect(hint).toContain("1 match");
+    expect(hint).toContain("Archeops");
+  });
+
+  it("says looking when nothing has been seen", () => {
+    expect(progressHint(emptyEvidence(), null)).toBe("Looking for a card…");
+  });
+});

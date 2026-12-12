@@ -1,5 +1,6 @@
 import { createWorker } from "tesseract.js";
 import {
+  extractFeatures,
   extractNumber,
   mergeScanGuess,
   parseScan,
@@ -7,6 +8,7 @@ import {
   type OcrResult,
   type ScanGuess,
 } from "./parse";
+import type { Observation, SetLite } from "../types";
 
 export {
   cleanCardName,
@@ -291,4 +293,54 @@ export async function scanCanvas(
   const fullResult = await recognize(preprocessCanvas(canvas), onProgress);
   const fullGuess = parseScan(fullResult);
   return mergeScanGuess(fullGuess, stripName, numberResult.text);
+}
+
+export interface ScanObservation {
+  guess: ScanGuess;
+  observation: Observation;
+}
+
+/**
+ * One auto-scan observation: runs the name strip plus a full-frame pass
+ * (and the number strip only if the number is still missing), then pulls
+ * every identifying feature available — set logo, HP, artist, attacks…
+ * for the incremental identifier to accumulate across frames.
+ */
+export async function observeCanvas(
+  canvas: HTMLCanvasElement,
+  onProgress: ProgressFn,
+  sets: SetLite[],
+): Promise<ScanObservation> {
+  onProgress("Reading the card name", 0.15);
+  const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
+  const stripResult = await recognize(nameStrip, onProgress, "6");
+  const stripGuess = parseScan(stripResult);
+  const stripName = stripGuess.name || null;
+
+  onProgress("Reading the card", 0.4);
+  const fullResult = await recognize(preprocessCanvas(canvas), onProgress);
+  const fullGuess = parseScan(fullResult);
+  let guess = mergeScanGuess(fullGuess, stripName, fullResult.text);
+  let numberObs: Observation | null = null;
+
+  if (!guess.number) {
+    onProgress("Reading the card number", 0.7);
+    const numberStrip = preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
+    const numberResult = await recognize(numberStrip, onProgress, "6");
+    guess = mergeScanGuess(fullGuess, stripName, numberResult.text);
+    numberObs = extractFeatures(numberResult, sets, guess.name);
+  }
+
+  const observation = extractFeatures(fullResult, sets, guess.name);
+  const stripObs = extractFeatures(stripResult, sets, guess.name);
+  if (!observation.artist)
+    observation.artist = stripObs.artist ?? numberObs?.artist;
+  if (!observation.hp && stripObs.hp) observation.hp = stripObs.hp;
+  if (!observation.numberPrefix)
+    observation.numberPrefix = numberObs?.numberPrefix;
+  if (guess.name) observation.name = guess.name;
+  if (guess.number) observation.number = guess.number;
+  if (guess.total) observation.total = guess.total;
+
+  return { guess, observation };
 }

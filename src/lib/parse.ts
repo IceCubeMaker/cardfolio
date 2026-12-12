@@ -3,6 +3,8 @@
  * be unit-tested and reasoned about without the OCR engine.
  */
 
+import type { Observation, SetLite, StageLabel } from "../types";
+
 export interface OcrLine {
   text: string;
   height: number;
@@ -187,4 +189,162 @@ export function parseScan(result: OcrResult): ScanGuess {
     total,
     raw,
   };
+}
+
+/** Uppercase alphanumeric key for fuzzy comparisons ("Sword & Shield" -> "SWORD SHIELD"). */
+export function normalizeKey(input: string): string {
+  return input
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function titleWords(input: string): string {
+  return input
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /^[A-Z][A-Za-z.'-]*$/.test(w))
+    .slice(0, 3)
+    .join(" ");
+}
+
+/**
+ * Pulls every identifying feature an OCR result carries, wherever on the
+ * card it was looking. This is what makes partial views useful: a frame
+ * showing only the bottom half still yields number, artist and weakness
+ * lines; a frame of the middle yields set logo and attack names.
+ * The card name itself comes from parseScan, not here.
+ */
+export function extractFeatures(
+  result: OcrResult,
+  sets: SetLite[],
+  excludeName?: string,
+): Observation {
+  const text = result.text;
+  const upper = text.toUpperCase();
+  const obs: Observation = {};
+
+  const hpMatch =
+    upper.match(/\bHP\s*(\d{2,4})\b/) ?? upper.match(/\b(\d{2,4})\s*HP\b/);
+  if (hpMatch) {
+    const hp = Number(hpMatch[1]);
+    if (hp >= 30 && hp <= 400) obs.hp = hp;
+  }
+
+  // Illustrator: leading capitalised words after "Illus.", stopping before
+  // collector codes ("Hisao Naito SWSH272" -> "Hisao Naito").
+  for (const line of result.lines) {
+    if (obs.artist) break;
+    const illus = line.text.match(/illus\.?\s*:?\s*/i);
+    if (!illus || illus.index === undefined) continue;
+    const rest = line.text.slice(illus.index + illus[0].length);
+    const words: string[] = [];
+    for (const token of rest.split(/\s+/)) {
+      if (words.length >= 3) break;
+      if (/^[A-Z][a-z][A-Za-z.'-]*$/.test(token)) words.push(token);
+      else break;
+    }
+    const artist = words.join(" ");
+    if (artist.length >= 3) obs.artist = artist;
+  }
+  if (!obs.artist) {
+    const artistMatch = text.match(
+      /[Ii]llus\.?\s*:?\s*([A-Z][a-z][A-Za-z.'-]*(?:\s+[A-Z][a-z][A-Za-z.'-]*){0,2})/,
+    );
+    if (artistMatch && artistMatch[1].length >= 3)
+      obs.artist = artistMatch[1].trim();
+  }
+
+  const dexMatch =
+    text.match(/\bNO\.\s*(\d{1,4})\b/) ?? text.match(/\bNo\.\s*(\d{1,4})\b/);
+  if (dexMatch) {
+    const no = Number(dexMatch[1]);
+    if (no >= 1 && no <= 1100) obs.pokedexNo = no;
+  }
+
+  for (const line of result.lines) {
+    const t = line.text.trim();
+    const stageMatch = t.match(/^stage\s*([12])\b/i);
+    if (stageMatch && !obs.stage)
+      obs.stage = `Stage ${stageMatch[1]}` as StageLabel;
+    if (!obs.stage && /^basic\b/i.test(t)) obs.stage = "Basic";
+    if (!obs.evolvesFrom) {
+      const evo = t.match(
+        /evolves?\s+from\s+([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,2})/i,
+      );
+      if (evo) {
+        const name = titleWords(evo[1]);
+        if (name.length >= 3) obs.evolvesFrom = name;
+      }
+    }
+  }
+
+  // Set logo: longest known set name appearing in the OCR text wins.
+  if (sets.length > 0) {
+    const haystack = ` ${normalizeKey(text)} `;
+    let best: SetLite | null = null;
+    let bestLen = 0;
+    for (const set of sets) {
+      const key = normalizeKey(set.name);
+      if (key.length < 4 || key === "BASE") continue;
+      if (key.length > bestLen && haystack.includes(` ${key} `)) {
+        best = set;
+        bestLen = key.length;
+      }
+    }
+    if (best) {
+      obs.setId = best.id;
+      obs.setName = best.name;
+    }
+  }
+
+  // Partial collector number when no complete one was read.
+  if (!extractNumber(text)) {
+    const slashLeft = upper.match(/\b(\d{1,3})\s*\/(?!\s*\d{2,3}\b)/);
+    const promoPrefix = upper.match(/(?:^|[^A-Z0-9])([A-Z]{2,4}\d{2})(?!\d)/);
+    const prefix = slashLeft?.[1]?.replace(/^0+(?=\d)/, "") ?? promoPrefix?.[1];
+    if (prefix) obs.numberPrefix = prefix;
+  }
+
+  // Attack / ability phrases: short title-case lines from the card body.
+  const excluded = excludeName ? normalizeKey(excludeName) : "";
+  const phrases: string[] = [];
+  const seenPhrases = new Set<string>();
+  for (const line of result.lines) {
+    if (line.top > result.height * 0.88) continue;
+    if (result.height > 0 && line.height < result.height * 0.018) continue;
+    const cleaned = cleanCardName(
+      line.text
+        .replace(/[^\p{L}\p{N}\s'.:-]/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    );
+    if (cleaned.length < 4 || cleaned.length > 30) continue;
+    if (/\d/.test(cleaned)) continue;
+    if (NOISE_LINE.test(cleaned)) continue;
+    if (cleaned.length > 6 && cleaned === cleaned.toUpperCase()) continue; // set logos, headers
+    const tokens = cleaned.split(" ").filter(Boolean);
+    if (tokens.length < 1 || tokens.length > 4) continue;
+    if (
+      !tokens.every(
+        (t) =>
+          /^[A-Z][A-Za-z.'-]*$/.test(t) ||
+          t === "ex" ||
+          t === "GX" ||
+          t === "V" ||
+          t === "VMAX" ||
+          t === "VSTAR",
+      )
+    )
+      continue;
+    const key = normalizeKey(cleaned);
+    if (!key || key === excluded || seenPhrases.has(key)) continue;
+    seenPhrases.add(key);
+    phrases.push(cleaned);
+    if (phrases.length >= 5) break;
+  }
+  if (phrases.length > 0) obs.attacks = phrases;
+
+  return obs;
 }

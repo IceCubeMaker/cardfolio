@@ -46,6 +46,14 @@ npm run preview    # serve the build
    boosts the matching printing, and Fuse.js ranks the candidates.
 4. You confirm one row and it is added with quantity and condition.
 
+5. **Continuous identification (auto-scan is on by default)** — you don't need the whole card in
+   frame at once, and you don't need to tap anything. Every settled frame adds whatever it can see
+   (name, set logo, HP, illustrator, attacks, collector number — even partial digits) to an evidence
+   pool. Cards are fetched once, then eliminated frame by frame: wrong set, wrong HP, wrong number
+   and the printing is out. The live chip narrates progress ("Archeops · 3 possibilities left") and
+   the scan locks in by itself once one printing is certain. Pan across the card and it fills in
+   the missing facts. Voting across frames means one misread never sinks the identification.
+
 OCR is the fragile part: glare, shadows and tilting are the usual reasons a scan misses. The name is
 always editable and the full database search is one tap away, so a failed scan costs a second.
 

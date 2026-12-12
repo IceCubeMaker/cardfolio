@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { priceFromApi, toCardInfo } from "../src/lib/api";
+import { priceFromApi, toCardDetail, toCardInfo } from "../src/lib/api";
 
 const RAW = {
   id: "base1-4",
@@ -77,5 +77,35 @@ describe("toCardInfo", () => {
   it("keeps working when images.large is missing", () => {
     const card = toCardInfo({ ...RAW, images: { small: "s.png" } });
     expect(card?.imageLarge).toBe("s.png");
+  });
+});
+
+describe("toCardDetail", () => {
+  it("keeps lean fields and adds identification fields", () => {
+    const detail = toCardDetail({
+      ...RAW,
+      hp: 150,
+      artist: "Hisao Naito",
+      subtypes: ["Stage 2"],
+      evolvesFrom: "Archen",
+      attacks: [{ name: "Primal Turbo" }, { name: "Speed Wing" }],
+      nationalPokedexNumbers: [567],
+      types: ["Colorless"],
+    });
+    expect(detail).toMatchObject({
+      id: "base1-4",
+      hp: 150,
+      artist: "Hisao Naito",
+      evolvesFrom: "Archen",
+      attacks: ["Primal Turbo", "Speed Wing"],
+      nationalPokedexNumbers: [567],
+      types: ["Colorless"],
+    });
+  });
+
+  it("tolerates missing detail fields", () => {
+    const detail = toCardDetail(RAW);
+    expect(detail?.hp).toBeUndefined();
+    expect(detail?.attacks).toBeUndefined();
   });
 });

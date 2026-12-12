@@ -51,3 +51,46 @@ export interface Totals {
   unpriced: number;
   pricedShare: number;
 }
+
+/** Lightweight set record, used to recognise set logos in OCR text. */
+export interface SetLite {
+  id: string;
+  name: string;
+}
+
+/** Full card record used for candidate elimination during scanning. */
+export interface CardDetail extends CardInfo {
+  hp?: number;
+  artist?: string;
+  subtypes?: string[];
+  evolvesFrom?: string;
+  attacks?: string[];
+  nationalPokedexNumbers?: number[];
+  types?: string[];
+}
+
+/**
+ * Everything one OCR pass can glean about the card in front of the camera,
+ * possibly only part of it (the user may be panning across the card).
+ * Auto-scan accumulates these across frames and eliminates candidates
+ * until the printing is certain.
+ */
+export interface Observation {
+  name?: string;
+  number?: string;
+  total?: string;
+  /** Partial collector number, e.g. "SWSH27" or slash left side "12/". */
+  numberPrefix?: string;
+  setId?: string;
+  setName?: string;
+  hp?: number;
+  artist?: string;
+  pokedexNo?: number;
+  /** "Basic" | "Stage 1" | "Stage 2" */
+  stage?: string;
+  evolvesFrom?: string;
+  /** Attack / ability name phrases spotted in the card body. */
+  attacks?: string[];
+}
+
+export type StageLabel = "Basic" | "Stage 1" | "Stage 2";

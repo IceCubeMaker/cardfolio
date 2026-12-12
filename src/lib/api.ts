@@ -1,9 +1,12 @@
-import type { CardInfo, Price } from "../types";
+import type { CardDetail, CardInfo, Price, SetLite } from "../types";
 
 const BASE = "https://api.pokemontcg.io/v2";
 const API_KEY_STORAGE = "cardfolio.apikey";
 
 const SELECT_FIELDS = "id,name,number,set,rarity,images,tcgplayer,cardmarket";
+const DETAIL_FIELDS =
+  SELECT_FIELDS +
+  ",hp,subtypes,artist,attacks,weaknesses,nationalPokedexNumbers,evolvesFrom,types";
 
 export class ApiError extends Error {
   status: number;
@@ -127,12 +130,58 @@ function sanitizeName(name: string): string {
     .trim();
 }
 
-async function queryCards(q: string, pageSize: number): Promise<CardInfo[]> {
-  const path = `/cards?q=${encodeURIComponent(q)}&pageSize=${pageSize}&select=${SELECT_FIELDS}`;
+async function queryRaw(
+  q: string,
+  pageSize: number,
+  fields: string,
+): Promise<any[]> {
+  const path = `/cards?q=${encodeURIComponent(q)}&pageSize=${pageSize}&select=${fields}`;
   const data = await getJson<{ data?: unknown[] }>(path);
-  return (data.data ?? [])
+  return (data.data ?? []) as any[];
+}
+
+async function queryCards(
+  q: string,
+  pageSize: number,
+  fields: string = SELECT_FIELDS,
+): Promise<CardInfo[]> {
+  return (await queryRaw(q, pageSize, fields))
     .map(toCardInfo)
     .filter((c): c is CardInfo => c !== null);
+}
+
+/** Full record (HP, artist, attacks…) used to eliminate candidates while scanning. */
+export function toCardDetail(raw: any): CardDetail | null {
+  const base = toCardInfo(raw);
+  if (!base) return null;
+  return {
+    ...base,
+    hp: typeof raw.hp === "number" ? raw.hp : undefined,
+    artist: raw.artist ? String(raw.artist) : undefined,
+    subtypes: Array.isArray(raw.subtypes)
+      ? raw.subtypes.map(String)
+      : undefined,
+    evolvesFrom: raw.evolvesFrom ? String(raw.evolvesFrom) : undefined,
+    attacks: Array.isArray(raw.attacks)
+      ? raw.attacks.map((a: any) => String(a?.name ?? "")).filter(Boolean)
+      : undefined,
+    nationalPokedexNumbers: Array.isArray(raw.nationalPokedexNumbers)
+      ? raw.nationalPokedexNumbers.filter((n: any) => typeof n === "number")
+      : undefined,
+    types: Array.isArray(raw.types) ? raw.types.map(String) : undefined,
+  };
+}
+
+function widenedAttempts(clean: string, number?: string): string[] {
+  const phrase = clean.toLowerCase();
+  const attempts: string[] = [];
+  if (number) attempts.push(`name:"${phrase}" number:${number}`);
+  attempts.push(`name:"${phrase}"`);
+  const words = clean.split(" ").filter((w) => w.length >= 3);
+  if (words.length > 1) attempts.push(`name:${words[0].toLowerCase()}*`);
+  if (words.length > 0)
+    attempts.push(`name:${words[words.length - 1].toLowerCase()}*`);
+  return attempts;
 }
 
 /**
@@ -145,19 +194,9 @@ export async function searchCardsByName(
 ): Promise<CardInfo[]> {
   const clean = sanitizeName(name);
   if (clean.length < 2) return [];
-  const phrase = clean.toLowerCase();
   const pageSize = opts.pageSize ?? 40;
 
-  const attempts: string[] = [];
-  if (opts.number) attempts.push(`name:"${phrase}" number:${opts.number}`);
-  attempts.push(`name:"${phrase}"`);
-
-  const words = clean.split(" ").filter((w) => w.length >= 3);
-  if (words.length > 1) attempts.push(`name:${words[0].toLowerCase()}*`);
-  if (words.length > 0)
-    attempts.push(`name:${words[words.length - 1].toLowerCase()}*`);
-
-  for (const q of attempts) {
+  for (const q of widenedAttempts(clean, opts.number)) {
     try {
       const cards = await queryCards(q, pageSize);
       if (cards.length > 0) return cards;
@@ -167,6 +206,83 @@ export async function searchCardsByName(
     }
   }
   return [];
+}
+
+/**
+ * Same widening search as searchCardsByName, but with the full card records
+ * (HP, artist, attacks…) the incremental identifier eliminates candidates with.
+ */
+export async function searchCardsDetailed(
+  name: string,
+  opts: { number?: string; pageSize?: number } = {},
+): Promise<CardDetail[]> {
+  const clean = sanitizeName(name);
+  if (clean.length < 2) return [];
+  const pageSize = opts.pageSize ?? 60;
+
+  for (const q of widenedAttempts(clean, opts.number)) {
+    try {
+      const raw = await queryRaw(q, pageSize, DETAIL_FIELDS);
+      const cards = raw
+        .map(toCardDetail)
+        .filter((c): c is CardDetail => c !== null);
+      if (cards.length > 0) return cards;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) throw err;
+    }
+  }
+  return [];
+}
+
+const SETS_STORAGE_KEY = "cardfolio.sets.v1";
+let setsCache: SetLite[] | null = null;
+let setsPromise: Promise<SetLite[]> | null = null;
+
+/** All set names (cached in localStorage), for recognising set logos in OCR. */
+export function getSetNames(): Promise<SetLite[]> {
+  if (setsCache) return Promise.resolve(setsCache);
+  try {
+    const stored = localStorage.getItem(SETS_STORAGE_KEY);
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed?.sets) && parsed.sets.length > 20) {
+        setsCache = parsed.sets as SetLite[];
+        return Promise.resolve(setsCache);
+      }
+    }
+  } catch {
+    /* cache unavailable */
+  }
+  if (!setsPromise) {
+    setsPromise = (async () => {
+      const sets: SetLite[] = [];
+      for (let page = 1; page <= 3; page++) {
+        const data = await getJson<{ data?: any[] }>(
+          `/sets?pageSize=250&page=${page}&select=id,name`,
+        );
+        const rows = data.data ?? [];
+        for (const row of rows) {
+          if (row?.id && row?.name)
+            sets.push({ id: String(row.id), name: String(row.name) });
+        }
+        if (rows.length < 250) break;
+      }
+      setsCache = sets;
+      try {
+        localStorage.setItem(
+          SETS_STORAGE_KEY,
+          JSON.stringify({ at: Date.now(), sets }),
+        );
+      } catch {
+        /* storage full/disabled */
+      }
+      return sets;
+    })().catch(() => {
+      setsPromise = null;
+      return [] as SetLite[];
+    });
+  }
+  return setsPromise;
 }
 
 /** Fetches fresh price data for the given card ids (used by "Refresh prices"). */
