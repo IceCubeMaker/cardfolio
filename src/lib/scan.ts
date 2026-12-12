@@ -394,7 +394,9 @@ export async function observeCanvas(
   let stripConfidence: number | undefined;
   if (!fullGuess.name || (fullGuess.confidence ?? 100) < 70) {
     onProgress("Reading the card name", 0.5);
-    const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
+    // Top 40% rather than 26%: the capture region includes a margin above
+    // the guide, so the printed name can sit lower within the crop.
+    const nameStrip = preprocessCanvas(cropBand(canvas, 0.04, 0.42, 1.4));
     const stripResult = await recognize(nameStrip, onProgress, "6");
     const stripGuess = parseScan(stripResult);
     stripName = stripGuess.name || null;

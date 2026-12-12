@@ -159,7 +159,9 @@ export function parseScan(result: OcrResult): ScanGuess {
   const number = found?.number;
   const total = found?.total;
 
-  const band = result.height * 0.42;
+  // Name zone: top 50% of the (now margin-padded) capture; the tallest
+  // confident line there is the printed card name.
+  const band = result.height * 0.5;
   const minHeight = result.height * 0.025;
 
   const seen = new Set<string>();

@@ -159,6 +159,7 @@ export function Scan({
   const parallelOkRef = useRef(true);
   const attemptStartedRef = useRef(0);
   const attemptsRef = useRef(0);
+  const emptyFramesRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -280,8 +281,25 @@ export function Scan({
       height: frame.height / scale,
     };
 
+    // Capture a wider region than the dashed guide: people naturally hold
+    // cards a little low, so the name bar often sits above the guide. The
+    // extra margin keeps the whole card in frame; OCR + embeddings are
+    // robust to a bit of background, and the sharpness metric is unaffected.
+    const marginX = rect.width * 0.12;
+    const marginTop = rect.height * 0.22;
+    const marginBottom = rect.height * 0.06;
+    const wide = {
+      x: Math.max(0, rect.x - marginX),
+      y: Math.max(0, rect.y - marginTop),
+      width: Math.min(video.videoWidth, rect.width + marginX * 2),
+      height: Math.min(
+        video.videoHeight,
+        rect.height + marginTop + marginBottom,
+      ),
+    };
+
     try {
-      return cropToCanvas(video, rect, 900);
+      return cropToCanvas(video, wide, 1000);
     } catch {
       return null;
     }
@@ -848,7 +866,12 @@ export function Scan({
           const quality = Math.max(0.35, Math.min(1, sharp / 0.1));
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;
+          emptyFramesRef.current = 0;
           setScanning(true);
+          // A real scan is starting: clear any stale "can't see" message.
+          setLiveGuess((prev) =>
+            prev && prev.info?.startsWith("Hold steady") ? null : prev,
+          );
           try {
             await performScan(canvas, false, quality);
           } catch {
@@ -856,16 +879,19 @@ export function Scan({
           }
           setScanning(false);
           if (cancelled) return;
-        } else if (sharp < BLUR_FLOOR && sinceLast >= 700) {
-          setLiveGuess((prev) =>
-            prev?.name
-              ? prev
-              : {
-                  name: "",
-                  matched: false,
-                  info: "Hold steady — can't see the card",
-                },
-          );
+        } else if (sharp < BLUR_FLOOR) {
+          emptyFramesRef.current += 1;
+          if (emptyFramesRef.current === 8) {
+            setLiveGuess((prev) =>
+              prev?.name
+                ? prev
+                : {
+                    name: "",
+                    matched: false,
+                    info: "Show the card to the camera",
+                  },
+            );
+          }
         }
       }
       timer = window.setTimeout(() => void tick(), 300);
@@ -1037,10 +1063,12 @@ export function Scan({
                 <Spinner size={14} />
               )}
               <span>
-                {liveGuess
-                  ? (liveGuess.info ??
-                    `Detected: ${liveGuess.name}${liveGuess.number ? ` · ${liveGuess.number}` : ""}`)
-                  : "Looking for a card…"}
+                {scanning && !liveGuess?.name && !liveGuess?.matched
+                  ? "Reading…"
+                  : liveGuess
+                    ? (liveGuess.info ??
+                      `Detected: ${liveGuess.name}${liveGuess.number ? ` · ${liveGuess.number}` : ""}`)
+                    : "Looking for a card…"}
               </span>
             </div>
           ) : null}
