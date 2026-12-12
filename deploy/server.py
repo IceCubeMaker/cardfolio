@@ -44,9 +44,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
         # Cross-origin isolation unlocks SharedArrayBuffer -> multi-threaded
         # WASM (ONNX Runtime + Tesseract run several times faster).
-        # Every subresource this app loads is same-origin or CORS-enabled.
+        # "credentialless" (not require-corp) so plain <img> card art from
+        # pokemontcg.io keeps loading without CORP headers.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         super().end_headers()
 
 

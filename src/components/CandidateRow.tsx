@@ -25,6 +25,7 @@ export function CandidateRow({
         loading="lazy"
         width={46}
         height={64}
+        crossOrigin="anonymous"
       />
       <div className="cand-main">
         <span className="cand-name">{card.name}</span>

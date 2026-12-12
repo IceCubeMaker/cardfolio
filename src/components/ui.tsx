@@ -44,6 +44,7 @@ export function LazyImage({
       alt={alt}
       className={className}
       decoding="async"
+      crossOrigin="anonymous"
     />
   );
 }

@@ -72,7 +72,11 @@ export function CardSheet({
 
         <div className="sheet-scroll">
           <div className="sheet-art">
-            <img src={card.imageLarge} alt={card.name} />
+            <img
+              src={card.imageLarge}
+              alt={card.name}
+              crossOrigin="anonymous"
+            />
           </div>
 
           <div className="sheet-title">
