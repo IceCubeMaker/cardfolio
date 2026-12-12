@@ -62,7 +62,8 @@ export type IconName =
   | "chevron"
   | "external"
   | "alert"
-  | "scan";
+  | "scan"
+  | "torch";
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const common = {
@@ -162,6 +163,14 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
           <path d="M12 4l9 16H3z" />
           <path d="M12 10v4" />
           <circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "torch":
+      return (
+        <svg {...common}>
+          <path d="M9.5 3h5l.9 5.5H8.6L9.5 3z" />
+          <path d="M10 8.5V19a2 2 0 0 0 2 2h0a2 2 0 0 0 2-2V8.5" />
+          <path d="M12 12v3" />
         </svg>
       );
     case "scan":

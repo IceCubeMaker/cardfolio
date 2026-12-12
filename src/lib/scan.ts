@@ -1,7 +1,19 @@
 import { createWorker } from "tesseract.js";
-import type { OcrLine, OcrResult } from "./parse";
+import {
+  extractNumber,
+  mergeScanGuess,
+  parseScan,
+  type OcrLine,
+  type OcrResult,
+  type ScanGuess,
+} from "./parse";
 
-export { cleanNameLine, parseScan } from "./parse";
+export {
+  cleanCardName,
+  cleanNameLine,
+  extractNumber,
+  parseScan,
+} from "./parse";
 export type { OcrLine, OcrResult, ScanGuess } from "./parse";
 
 export type ProgressFn = (label: string, progress?: number) => void;
@@ -46,13 +58,14 @@ export function prewarmOcr(onProgress: ProgressFn): void {
 export async function recognize(
   canvas: HTMLCanvasElement,
   onProgress: ProgressFn,
+  psm?: string,
 ): Promise<OcrResult> {
   const worker = await getWorker(onProgress);
-  const { data } = (await worker.recognize(
-    canvas,
-    {},
-    { text: true, blocks: true },
-  )) as any;
+  const options = psm ? { tessedit_pageseg_mode: psm } : {};
+  const { data } = (await worker.recognize(canvas, options, {
+    text: true,
+    blocks: true,
+  })) as any;
 
   const lines: OcrLine[] = [];
   for (const block of data?.blocks ?? []) {
@@ -123,4 +136,159 @@ export function imageToCanvas(
   if (!ctx) throw new Error("Canvas is not available in this browser.");
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
   return canvas;
+}
+
+/**
+ * Grayscale + contrast stretch (2nd-98th percentile). Phone photos of cards
+ * are unevenly lit; normalising helps Tesseract far more than raw pixels do.
+ * Falls back to the source canvas on any failure.
+ */
+export function preprocessCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+  try {
+    const out = document.createElement("canvas");
+    out.width = source.width;
+    out.height = source.height;
+    const ctx = out.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return source;
+    ctx.drawImage(source, 0, 0);
+    const image = ctx.getImageData(0, 0, out.width, out.height);
+    const px = image.data;
+    const hist = new Uint32Array(256);
+    const lum = new Uint8Array(out.width * out.height);
+    for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+      const y = Math.round(
+        px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114,
+      );
+      lum[j] = y;
+      hist[y]++;
+    }
+    const total = lum.length;
+    let lo = 0;
+    let acc = 0;
+    while (lo < 255 && acc < total * 0.02) {
+      acc += hist[lo];
+      lo++;
+    }
+    let hi = 255;
+    acc = 0;
+    while (hi > 0 && acc < total * 0.02) {
+      acc += hist[hi];
+      hi--;
+    }
+    const range = Math.max(1, hi - lo);
+    for (let j = 0; j < lum.length; j++) {
+      const mapped = Math.max(
+        0,
+        Math.min(255, Math.round(((lum[j] - lo) * 255) / range)),
+      );
+      const i = j * 4;
+      px[i] = mapped;
+      px[i + 1] = mapped;
+      px[i + 2] = mapped;
+    }
+    ctx.putImageData(image, 0, 0);
+    return out;
+  } catch {
+    return source;
+  }
+}
+
+/** Crops a horizontal band of a card canvas, optionally upscaled. */
+export function cropBand(
+  source: HTMLCanvasElement,
+  y0Frac: number,
+  y1Frac: number,
+  upscale = 1,
+): HTMLCanvasElement {
+  const y0 = Math.max(0, Math.floor(source.height * y0Frac));
+  const y1 = Math.min(source.height, Math.ceil(source.height * y1Frac));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(source.width * upscale));
+  canvas.height = Math.max(1, Math.round((y1 - y0) * upscale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas is not available in this browser.");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(
+    source,
+    0,
+    y0,
+    source.width,
+    y1 - y0,
+    0,
+    0,
+    canvas.width,
+    canvas.height,
+  );
+  return canvas;
+}
+
+/** Tiny luminance signature of a frame, for hold-still detection. */
+export function frameSignature(source: HTMLCanvasElement): Float32Array {
+  const w = 32;
+  const h = 44;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const out = new Float32Array(w * h);
+  if (!ctx) return out;
+  ctx.drawImage(source, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  for (let i = 0, j = 0; i < data.length; i += 4, j++) {
+    out[j] = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+  }
+  return out;
+}
+
+/** Mean absolute luminance difference (0-255 scale); below ~7 counts as still. */
+export function meanAbsDiff(a: Float32Array, b: Float32Array): number {
+  const n = Math.min(a.length, b.length);
+  if (n === 0) return 255;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += Math.abs(a[i] - b[i]);
+  return sum / n;
+}
+
+/**
+ * Full scan pipeline over a card crop:
+ * 1. name strip (top band, single-block PSM) — where card names live
+ * 2. number strip (bottom band) — collector number / promo code
+ * 3. full-frame OCR only when the strips didn't produce both, for
+ *    alternates and as a fallback.
+ */
+export async function scanCanvas(
+  canvas: HTMLCanvasElement,
+  onProgress: ProgressFn,
+): Promise<ScanGuess> {
+  onProgress("Reading the card name", 0.15);
+  const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
+  const stripResult = await recognize(nameStrip, onProgress, "6");
+  const stripGuess = parseScan({
+    ...stripResult,
+    // parseScan ranks lines in the top 42% of the given height; within the
+    // strip that is exactly the name zone.
+    text: stripResult.text,
+  });
+  const stripName = stripGuess.name || null;
+
+  onProgress("Reading the card number", 0.45);
+  const numberStrip = preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
+  const numberResult = await recognize(numberStrip, onProgress, "6");
+  const fromNumber = extractNumber(numberResult.text);
+
+  if (stripName && fromNumber) {
+    return {
+      name: stripName,
+      alternates: stripGuess.alternates,
+      number: fromNumber.number,
+      total: fromNumber.total,
+      raw: `${stripResult.text}\n${numberResult.text}`,
+    };
+  }
+
+  onProgress("Reading the full card", 0.6);
+  const fullResult = await recognize(preprocessCanvas(canvas), onProgress);
+  const fullGuess = parseScan(fullResult);
+  return mergeScanGuess(fullGuess, stripName, numberResult.text);
 }

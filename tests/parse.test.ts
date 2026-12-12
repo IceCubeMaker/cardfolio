@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { cleanNameLine, parseScan, type OcrResult } from "../src/lib/parse";
+import {
+  cleanCardName,
+  cleanNameLine,
+  extractNumber,
+  mergeScanGuess,
+  parseScan,
+  type OcrResult,
+} from "../src/lib/parse";
 
 function ocr(partial: Partial<OcrResult>): OcrResult {
   return { text: "", lines: [], width: 900, height: 1200, ...partial };
@@ -77,5 +84,81 @@ describe("parseScan", () => {
     const guess = parseScan(ocr({ text: "12 / 34\nBASIC" }));
     expect(guess.name).toBe("");
     expect(guess.raw).toContain("12 / 34");
+  });
+
+  it("cleans phone-photo junk glued to real names", () => {
+    // Stage-icon glyphs + HP fragment, as read from a held-up card photo.
+    expect(cleanCardName("EE Archeops 7-")).toBe("Archeops");
+    expect(cleanNameLine("EE Archeops 150")).toBe("Archeops");
+  });
+});
+
+describe("cleanCardName", () => {
+  it("keeps legitimate suffixes and the Mega M prefix", () => {
+    expect(cleanCardName("Mewtwo ex")).toBe("Mewtwo ex");
+    expect(cleanCardName("Gengar VMAX")).toBe("Gengar VMAX");
+    expect(cleanCardName("M Charizard-EX")).toBe("M Charizard-EX");
+    expect(cleanCardName("Mr. Mime")).toBe("Mr. Mime");
+  });
+
+  it("strips leading ALL-CAPS junk tokens repeatedly", () => {
+    expect(cleanCardName("EE Archeops")).toBe("Archeops");
+    expect(cleanCardName("OKIDOGI ex")).toBe("OKIDOGI ex");
+  });
+});
+
+describe("extractNumber", () => {
+  it("reads slash numbers with padding and prefixes", () => {
+    expect(extractNumber("004/165")).toEqual({ number: "4", total: "165" });
+    expect(extractNumber("TG05/TG30")).toEqual({
+      number: "TG05",
+      total: "TG30",
+    });
+  });
+
+  it("reads promo codes, including common misreads", () => {
+    expect(extractNumber("SWSH272")).toEqual({ number: "SWSH272" });
+    expect(extractNumber("5WSH272")).toEqual({ number: "SWSH272" });
+    expect(extractNumber("FSWSH272")).toEqual({ number: "SWSH272" });
+    expect(extractNumber("illus. Hisao Naitou SWSH272")).toEqual({
+      number: "SWSH272",
+    });
+  });
+
+  it("ignores copyright years and attack numbers", () => {
+    expect(extractNumber("©2022 Pokémon. Nintendo")).toBeUndefined();
+    expect(extractNumber("Speed Wing 120")).toBeUndefined();
+  });
+});
+
+describe("mergeScanGuess", () => {
+  const full = {
+    name: "Archeops",
+    alternates: ["Speed Wing"],
+    number: undefined,
+    total: undefined,
+    raw: "Archeops 150",
+  };
+
+  it("prefers the name-strip read and the number-strip number", () => {
+    const merged = mergeScanGuess(full, "Archeops", "SWSH272");
+    expect(merged.name).toBe("Archeops");
+    expect(merged.number).toBe("SWSH272");
+    expect(merged.alternates).toEqual(["Speed Wing"]);
+  });
+
+  it("falls back to the full-frame guess when the strip misses", () => {
+    const merged = mergeScanGuess(full, null, "no number here");
+    expect(merged.name).toBe("Archeops");
+    expect(merged.number).toBeUndefined();
+  });
+
+  it("dedupes candidates case-insensitively", () => {
+    const merged = mergeScanGuess(
+      { ...full, alternates: ["archeops"] },
+      "Archeops",
+      "",
+    );
+    expect(merged.alternates).toEqual([]);
   });
 });

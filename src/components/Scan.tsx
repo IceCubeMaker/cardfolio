@@ -4,10 +4,11 @@ import { searchCardsByName } from "../lib/api";
 import { rankCandidates, type MatchCandidate } from "../lib/match";
 import {
   cropToCanvas,
+  frameSignature,
   imageToCanvas,
-  parseScan,
+  meanAbsDiff,
   prewarmOcr,
-  recognize,
+  scanCanvas,
   type ScanGuess,
 } from "../lib/scan";
 import { CandidateRow } from "./CandidateRow";
@@ -36,7 +37,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 function describeCameraError(err: unknown): string {
   const name = (err as { name?: string })?.name;
-  if (name === "timeout") return "The camera did not respond. Close other apps using it, or upload a photo.";
+  if (name === "timeout")
+    return "The camera did not respond. Close other apps using it, or upload a photo.";
   if (name === "NotAllowedError")
     return "Camera permission was blocked. Allow it in your browser, or upload a photo.";
   if (name === "NotFoundError")
@@ -86,6 +88,21 @@ export function Scan({
     pct: 0,
   });
   const [added, setAdded] = useState<Record<string, boolean>>({});
+  const [autoScan, setAutoScan] = useState(true);
+  const [scanning, setScanning] = useState(false);
+  const [liveGuess, setLiveGuess] = useState<{
+    name: string;
+    number?: string;
+    matched: boolean;
+  } | null>(null);
+  const [torchOn, setTorchOn] = useState(false);
+
+  const busyRef = useRef(false);
+  const tokenRef = useRef(0);
+  const lastSigRef = useRef<Float32Array | null>(null);
+  const lastAttemptRef = useRef(0);
+  const lastKeyRef = useRef("");
+  const lookupCacheRef = useRef(new Map<string, MatchCandidate[]>());
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +129,9 @@ export function Scan({
           stream = await withTimeout(opening, 12000);
         } catch (err) {
           // If the request resolves after we gave up, do not leak the camera.
-          void opening.then((late) => late.getTracks().forEach((track) => track.stop())).catch(() => undefined);
+          void opening
+            .then((late) => late.getTracks().forEach((track) => track.stop()))
+            .catch(() => undefined);
           throw err;
         }
         if (cancelled) {
@@ -173,55 +192,14 @@ export function Scan({
     [],
   );
 
-  const runScan = useCallback(
-    async (canvas: HTMLCanvasElement) => {
-      setPreview(canvas.toDataURL("image/jpeg", 0.86));
-      setPhase("reading");
-      setError("");
-      setSearchError("");
-      setCandidates([]);
-      setAdded({});
-      setProgress({ label: "Reading the card", pct: 0.02 });
-
-      try {
-        const result = await recognize(canvas, (label, pct) =>
-          setProgress({ label, pct: pct ?? 0 }),
-        );
-        const parsed = parseScan(result);
-        if (!parsed.name) {
-          setError(
-            "Could not read a card name. Fill the frame with the card, add light, and try again — or type the name below.",
-          );
-          setPhase("error");
-          return;
-        }
-        setGuess(parsed);
-        setNameInput(parsed.name);
-        const found = await lookup(
-          parsed.name,
-          parsed.number,
-          parsed.alternates,
-        );
-        setCandidates(found);
-        if (found.length === 0)
-          setSearchError("No cards matched that name. Edit it and press Find.");
-        setPhase("results");
-      } catch (err) {
-        setError(errorText(err));
-        setPhase("error");
-      }
-    },
-    [lookup],
-  );
-
-  const capture = useCallback(async () => {
+  const grabGuideCanvas = useCallback((): HTMLCanvasElement | null => {
     const video = videoRef.current;
     const guide = guideRef.current;
-    if (!video || !guide || !video.videoWidth) return;
+    if (!video || !guide || !video.videoWidth) return null;
 
     const view = video.getBoundingClientRect();
     const frame = guide.getBoundingClientRect();
-    if (view.width === 0 || view.height === 0) return;
+    if (view.width === 0 || view.height === 0) return null;
 
     // The video is drawn with object-fit: cover, so map guide coordinates into video pixels.
     const scale = Math.max(
@@ -241,12 +219,178 @@ export function Scan({
     };
 
     try {
-      await runScan(cropToCanvas(video, rect));
-    } catch (err) {
-      setError(errorText(err));
-      setPhase("error");
+      return cropToCanvas(video, rect);
+    } catch {
+      return null;
     }
-  }, [runScan]);
+  }, []);
+
+  /**
+   * Runs the multi-region OCR + lookup pipeline on one crop.
+   * Manual (shutter/upload): always lands on the results panel.
+   * Auto (live loop): only locks in when a candidate matches confidently;
+   * otherwise it just updates the live "detected" chip and keeps watching.
+   */
+  const performScan = useCallback(
+    async (canvas: HTMLCanvasElement, manual: boolean) => {
+      if (manual) tokenRef.current += 1; // invalidate any in-flight auto attempt
+      while (busyRef.current && manual) {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+      if (busyRef.current) return;
+      busyRef.current = true;
+      const token = tokenRef.current;
+
+      if (manual) {
+        setPreview(canvas.toDataURL("image/jpeg", 0.86));
+        setPhase("reading");
+        setError("");
+        setSearchError("");
+        setCandidates([]);
+        setAdded({});
+        setLiveGuess(null);
+        setProgress({ label: "Reading the card", pct: 0.05 });
+        setScanning(true);
+      }
+
+      try {
+        const parsed = await scanCanvas(canvas, (label, pct) => {
+          if (manual) setProgress({ label, pct: pct ?? 0 });
+        });
+        if (tokenRef.current !== token) return;
+
+        if (!parsed.name) {
+          if (manual) {
+            setError(
+              "Could not read a card name. Fill the frame with the card, add light, and try again — or type the name below.",
+            );
+            setPhase("error");
+          }
+          return;
+        }
+
+        const key = `${parsed.name.toLowerCase()}|${parsed.number ?? ""}|${parsed.alternates.join(",")}`;
+        let found = lookupCacheRef.current.get(key);
+        if (!found) {
+          found = await lookup(parsed.name, parsed.number, parsed.alternates);
+          lookupCacheRef.current.set(key, found);
+        }
+        if (tokenRef.current !== token) return;
+
+        const top = found[0];
+        const lockable = Boolean(
+          top && (top.score >= 0.9 || top.reason.includes("number")),
+        );
+
+        if (!manual) {
+          if (key === lastKeyRef.current) return;
+          lastKeyRef.current = key;
+          setLiveGuess({
+            name: parsed.name,
+            number: parsed.number,
+            matched: lockable,
+          });
+          if (!lockable) return;
+        }
+
+        // Lock in: freeze the frame and show candidates for confirmation.
+        setPreview(canvas.toDataURL("image/jpeg", 0.86));
+        setGuess(parsed);
+        setNameInput(parsed.name);
+        setCandidates(found);
+        setSearchError(
+          found.length === 0
+            ? "No cards matched that name. Edit it and press Find."
+            : "",
+        );
+        setAdded({});
+        setLiveGuess(null);
+        setPhase("results");
+        try {
+          navigator.vibrate?.(25);
+        } catch {
+          /* unsupported */
+        }
+      } catch (err) {
+        if (manual && tokenRef.current === token) {
+          setError(errorText(err));
+          setPhase("error");
+        }
+      } finally {
+        busyRef.current = false;
+        if (manual) setScanning(false);
+      }
+    },
+    [lookup],
+  );
+
+  const capture = useCallback(async () => {
+    const canvas = grabGuideCanvas();
+    if (canvas) await performScan(canvas, true);
+  }, [grabGuideCanvas, performScan]);
+
+  // Continuous auto-scan: while live, watch the guide frame; whenever it
+  // settles (or a few seconds pass), run one OCR attempt. No shutter tap.
+  useEffect(() => {
+    if (phase !== "live" || !autoScan) return;
+    let cancelled = false;
+    let timer = 0;
+
+    const tick = async () => {
+      if (cancelled) return;
+      const canvas = grabGuideCanvas();
+      if (canvas) {
+        const sig = frameSignature(canvas);
+        const prev = lastSigRef.current;
+        lastSigRef.current = sig;
+        const stable = prev ? meanAbsDiff(prev, sig) < 7 : false;
+        const now = Date.now();
+        const due =
+          (stable && now - lastAttemptRef.current >= 1200) ||
+          now - lastAttemptRef.current > 5000;
+        if (due && !busyRef.current) {
+          lastAttemptRef.current = now;
+          setScanning(true);
+          try {
+            await performScan(canvas, false);
+          } catch {
+            /* a failed auto attempt just retries on the next tick */
+          }
+          setScanning(false);
+          if (cancelled) return;
+        }
+      }
+      timer = window.setTimeout(() => void tick(), 300);
+    };
+
+    timer = window.setTimeout(() => void tick(), 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      setScanning(false);
+    };
+  }, [phase, autoScan, grabGuideCanvas, performScan]);
+
+  const toggleAutoScan = useCallback(() => {
+    tokenRef.current += 1;
+    setAutoScan((value) => !value);
+    setLiveGuess(null);
+    lastSigRef.current = null;
+  }, []);
+
+  const toggleTorch = useCallback(async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as unknown as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      /* torch unsupported here — silently stay off */
+    }
+  }, [torchOn]);
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -269,13 +413,13 @@ export function Scan({
         } else {
           canvas = imageToCanvas(bitmap);
         }
-        await runScan(canvas);
+        await performScan(canvas, true);
       } catch (err) {
         setError(errorText(err));
         setPhase("error");
       }
     },
-    [runScan],
+    [performScan],
   );
 
   const retrySearch = useCallback(async () => {
@@ -296,6 +440,9 @@ export function Scan({
   }, [guess?.number, lookup, nameInput]);
 
   const reset = useCallback(() => {
+    tokenRef.current += 1;
+    lastKeyRef.current = "";
+    lastSigRef.current = null;
     setPreview(null);
     setGuess(null);
     setNameInput("");
@@ -303,6 +450,7 @@ export function Scan({
     setSearchError("");
     setError("");
     setAdded({});
+    setLiveGuess(null);
     setPhase(streamRef.current ? "live" : "error");
   }, []);
 
@@ -333,8 +481,37 @@ export function Scan({
           )}
 
           {!preview && phase !== "error" ? (
-            <div className="guide" ref={guideRef} aria-hidden>
-              <span className="guide-tip">Place the card inside</span>
+            <div
+              className={`guide${scanning ? " scanning" : ""}`}
+              ref={guideRef}
+              aria-hidden
+            >
+              <span className="guide-tip">
+                {scanning
+                  ? "Reading…"
+                  : autoScan
+                    ? "Hold the card still"
+                    : "Place the card inside"}
+              </span>
+            </div>
+          ) : null}
+
+          {!preview && phase === "live" && (liveGuess || scanning) ? (
+            <div
+              className={`live-chip${liveGuess?.matched ? " ok" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              {liveGuess?.matched ? (
+                <Icon name="check" size={15} />
+              ) : (
+                <Spinner size={14} />
+              )}
+              <span>
+                {liveGuess
+                  ? `Detected: ${liveGuess.name}${liveGuess.number ? ` · ${liveGuess.number}` : ""}`
+                  : "Looking for a card…"}
+              </span>
             </div>
           ) : null}
 
@@ -380,6 +557,28 @@ export function Scan({
             </button>
           )}
 
+          <button
+            type="button"
+            className={`btn sm ${autoScan ? "ghost" : "quiet"}`}
+            onClick={toggleAutoScan}
+            aria-pressed={autoScan}
+            disabled={Boolean(preview)}
+          >
+            <Icon name="scan" size={15} /> Auto-scan {autoScan ? "on" : "off"}
+          </button>
+
+          {!preview ? (
+            <button
+              type="button"
+              className={`btn sm ${torchOn ? "ghost" : "quiet"}`}
+              onClick={() => void toggleTorch()}
+              aria-pressed={torchOn}
+              disabled={phase !== "live"}
+            >
+              <Icon name="torch" size={15} /> Light {torchOn ? "on" : "off"}
+            </button>
+          ) : null}
+
           <label className={`btn sm ${preview ? "primary" : "quiet"}`}>
             <Icon name="upload" size={15} /> Upload photo
             <input
@@ -397,7 +596,9 @@ export function Scan({
           <p className="hint">
             {preview
               ? "Check the match on the right, then add it."
-              : "Fill the frame with the card front. Glare is the main reason a scan fails."}
+              : autoScan
+                ? "Just hold the card in frame — it scans itself. The shutter still works for an instant capture."
+                : "Fill the frame with the card front, then tap the shutter. Glare is the main reason a scan fails."}
           </p>
         </div>
       </div>
@@ -530,10 +731,11 @@ export function Scan({
               <li>
                 <span className="step-n">2</span>
                 <div>
-                  <strong>Capture</strong>
+                  <strong>Hold it still</strong>
                   <p>
-                    The first scan downloads the OCR engine, so it takes a
-                    moment.
+                    Auto-scan reads the card the moment it settles in frame — no
+                    shutter tap needed. The first scan downloads the OCR engine,
+                    so it takes a moment.
                   </p>
                 </div>
               </li>

@@ -39,25 +39,107 @@ export function cleanNameLine(input: string): string {
     .replace(/\s+/g, " ")
     .trim();
   text = text.replace(/\bHP\s*\d*/gi, " ");
-  text = text.replace(/\b\d{2,3}\b/g, " ");
   text = text.replace(/[^\p{L}\p{N}\s'.:-]/gu, " ");
   text = text.replace(/\s+/g, " ").trim();
+  return cleanCardName(text);
+}
+
+/**
+ * Token-level cleanup for a would-be card name. Phone OCR glues junk to real
+ * names: stage-icon glyphs read as "EE", HP fragments as "7-", etc.
+ * - drops tokens containing digits ("150", "7-")
+ * - drops leading short ALL-CAPS tokens before a normal capitalised word
+ *   ("EE Archeops" -> "Archeops"), except a leading "M" (M Charizard-EX)
+ * - caps at 4 tokens (names are short; longer is card body text)
+ */
+export function cleanCardName(input: string): string {
+  const tokens = input
+    .split(" ")
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .filter((t) => !/\d/.test(t));
+
+  while (
+    tokens.length > 1 &&
+    /^[A-Z]{1,3}$/.test(tokens[0]) &&
+    tokens[0] !== "M" &&
+    /^\p{Lu}/u.test(tokens[1])
+  ) {
+    tokens.shift();
+  }
+
+  const text = tokens.slice(0, 4).join(" ").trim();
   // Card names are 2-30 characters; anything longer is a sentence from the card body.
-  if (text.length > 30) text = text.split(" ").slice(0, 4).join(" ");
+  if (text.length > 30) return text.split(" ").slice(0, 4).join(" ");
   return text;
+}
+
+/** Extracts a collector number from raw OCR text (any region). */
+export function extractNumber(
+  raw: string,
+): { number: string; total?: string } | undefined {
+  const text = raw.toUpperCase();
+
+  // "125/198", "TG05/TG30", "004/165"
+  const slash =
+    text.match(/\b([A-Z]{1,3}\d{1,3})\s*\/\s*([A-Z]{0,3}\d{2,3})\b/) ??
+    text.match(/\b(\d{1,3})\s*\/\s*(\d{2,3})(?!\d)/);
+  if (slash) {
+    return {
+      number: slash[1].replace(/^0+(?=\d)/, ""),
+      total: slash[2],
+    };
+  }
+
+  // Promo / lettered numbers: "SWSH272", "XY123", "SM191"
+  const plain = text.match(/(?:^|[^A-Z0-9])([A-Z]{2,4}\d{3})(?!\d)/);
+  if (plain) return { number: plain[1] };
+  // Common 5/S misread at the start of the code: "5WSH272" -> "SWSH272".
+  const five = text.match(/(?:^|[^A-Z0-9])5([A-Z]{3,4}\d{3})(?!\d)/);
+  if (five) return { number: `S${five[1]}` };
+  // Embedded in junk glyphs, e.g. "FSWSH272" -> "SWSH272".
+  const embedded = text.match(/([A-Z]{2,4}\d{3})(?!\d)/);
+  if (embedded) return { number: embedded[1] };
+
+  return undefined;
+}
+
+/**
+ * Merges guesses from different OCR regions: the focused name strip usually
+ * beats the full-frame read, and the bottom strip is the best place to find
+ * the collector number.
+ */
+export function mergeScanGuess(
+  full: ScanGuess,
+  stripName: string | null,
+  numberText: string,
+): ScanGuess {
+  const fromStrip = stripName ? cleanCardName(stripName) : "";
+  const candidates = [fromStrip, full.name, ...full.alternates]
+    .map((n) => n.trim())
+    .filter(
+      (n, i, arr) =>
+        n.length >= 3 &&
+        arr.findIndex((m) => m.toLowerCase() === n.toLowerCase()) === i,
+    );
+
+  const name = candidates[0] ?? "";
+  const found = extractNumber(numberText);
+  return {
+    name,
+    alternates: candidates.slice(1, 3),
+    number: found?.number ?? full.number,
+    total: found?.total ?? full.total,
+    raw: full.raw,
+  };
 }
 
 export function parseScan(result: OcrResult): ScanGuess {
   const raw = result.text;
 
-  // Collector number, e.g. "125/198", "TG05/TG30", "SWSH039", "004/165".
-  const numberMatch =
-    raw.match(/\b([A-Z]{1,3}\d{1,3})\s*\/\s*([A-Z]{0,3}\d{2,3})\b/) ??
-    raw.match(/\b(\d{1,3})\s*\/\s*(\d{2,3})\b/) ??
-    raw.match(/\b([A-Z]{2,4}\d{3})\b/);
-
-  const number = numberMatch?.[1]?.replace(/^0+(?=\d)/, "");
-  const total = numberMatch?.[2] ?? undefined;
+  const found = extractNumber(raw);
+  const number = found?.number;
+  const total = found?.total;
 
   const band = result.height * 0.42;
   const minHeight = result.height * 0.025;
