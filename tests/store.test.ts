@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { CardInfo } from "../src/types";
+import {
+  addCard,
+  applyPrices,
+  getSnapshot,
+  importJson,
+  removeCard,
+  replaceAll,
+  setCondition,
+  setQuantity,
+} from "../src/lib/store";
+
+function card(id: string, overrides: Partial<CardInfo> = {}): CardInfo {
+  return {
+    id,
+    name: id,
+    number: "1",
+    setId: "set",
+    setName: "Test Set",
+    imageSmall: "s.png",
+    imageLarge: "l.png",
+    price: { eur: 10, usd: 11 },
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  replaceAll([]);
+});
+
+describe("collection store", () => {
+  it("adds cards and merges the same card in the same condition", () => {
+    addCard(card("base1-4"));
+    addCard(card("base1-4"));
+    const { items } = getSnapshot();
+    expect(items).toHaveLength(1);
+    expect(items[0].quantity).toBe(2);
+  });
+
+  it("keeps different conditions as separate entries", () => {
+    addCard(card("base1-4"));
+    addCard(card("base1-4"), { condition: "LP" });
+    expect(getSnapshot().items).toHaveLength(2);
+  });
+
+  it("removes an entry when quantity drops to zero", () => {
+    const entry = addCard(card("base1-4"));
+    setQuantity(entry.uid, 0);
+    expect(getSnapshot().items).toHaveLength(0);
+  });
+
+  it("merges entries when a condition edit collides", () => {
+    const a = addCard(card("base1-4"), { quantity: 2 });
+    addCard(card("base1-4"), { condition: "LP" });
+    setCondition(a.uid, "LP");
+    const { items } = getSnapshot();
+    expect(items).toHaveLength(1);
+    expect(items[0].condition).toBe("LP");
+    expect(items[0].quantity).toBe(3);
+  });
+
+  it("refreshes prices without losing quantity, condition or existing values", () => {
+    addCard(card("base1-4"), { quantity: 3, condition: "LP" });
+    const updated = applyPrices([
+      card("base1-4", { price: { eur: undefined, usd: 42 } }),
+    ]);
+    const [entry] = getSnapshot().items;
+    expect(updated).toBe(1);
+    expect(entry.quantity).toBe(3);
+    expect(entry.condition).toBe("LP");
+    expect(entry.card.price.eur).toBe(10);
+    expect(entry.card.price.usd).toBe(42);
+    expect(getSnapshot().pricesUpdatedAt).not.toBeNull();
+  });
+
+  it("ignores remove calls for unknown entries", () => {
+    addCard(card("base1-4"));
+    removeCard("nope");
+    expect(getSnapshot().items).toHaveLength(1);
+  });
+
+  it("imports an exported collection without duplicating entries", () => {
+    addCard(card("base1-4"));
+    const exported = JSON.stringify({ items: getSnapshot().items });
+    replaceAll([]);
+    expect(importJson(exported).added).toBe(1);
+    expect(importJson(exported).added).toBe(1);
+    expect(getSnapshot().items).toHaveLength(1);
+  });
+
+  it("rejects files that are not Cardfolio exports", () => {
+    expect(() => importJson('{"hello":"world"}')).toThrow();
+    expect(() => importJson("not json")).toThrow();
+  });
+});

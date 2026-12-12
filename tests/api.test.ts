@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { priceFromApi, toCardInfo } from "../src/lib/api";
+
+const RAW = {
+  id: "base1-4",
+  name: "Charizard",
+  number: "4",
+  rarity: "Rare Holo",
+  images: {
+    small: "https://images.pokemontcg.io/base1/4.png",
+    large: "https://images.pokemontcg.io/base1/4_hires.png",
+  },
+  set: { id: "base1", name: "Base", series: "Base", printedTotal: 102 },
+  tcgplayer: {
+    url: "https://prices.pokemontcg.io/tcgplayer/base1-4",
+    updatedAt: "2026/11/30",
+    prices: {
+      normal: { low: 100, mid: 150, market: 120 },
+      holofoil: { low: 200, mid: 300, market: 342.5 },
+    },
+  },
+  cardmarket: {
+    url: "https://prices.pokemontcg.io/cardmarket/base1-4",
+    updatedAt: "2026/11/30",
+    prices: { averageSellPrice: 300, trendPrice: 318.4 },
+  },
+};
+
+describe("priceFromApi", () => {
+  it("prefers the holo market price and the Cardmarket trend price", () => {
+    const price = priceFromApi(RAW);
+    expect(price.usd).toBe(342.5);
+    expect(price.eur).toBe(318.4);
+    expect(price.updatedAt).toBe("2026/11/30");
+  });
+
+  it("falls back through variant and field order", () => {
+    expect(
+      priceFromApi({ tcgplayer: { prices: { normal: { mid: 12 } } } }).usd,
+    ).toBe(12);
+    expect(
+      priceFromApi({ cardmarket: { prices: { averageSellPrice: 7 } } }).eur,
+    ).toBe(7);
+  });
+
+  it("returns empty prices when a new set has none yet", () => {
+    expect(priceFromApi({})).toEqual({
+      usd: undefined,
+      eur: undefined,
+      updatedAt: undefined,
+    });
+    expect(priceFromApi({ tcgplayer: { prices: {} } }).usd).toBeUndefined();
+  });
+});
+
+describe("toCardInfo", () => {
+  it("normalises the API card into the app shape", () => {
+    const card = toCardInfo(RAW);
+    expect(card).toMatchObject({
+      id: "base1-4",
+      name: "Charizard",
+      number: "4",
+      setId: "base1",
+      setName: "Base",
+      setPrintedTotal: 102,
+      imageSmall: "https://images.pokemontcg.io/base1/4.png",
+      imageLarge: "https://images.pokemontcg.io/base1/4_hires.png",
+    });
+    expect(card?.price.usd).toBe(342.5);
+  });
+
+  it("rejects records without an id or image", () => {
+    expect(toCardInfo({ name: "Mystery" })).toBeNull();
+    expect(toCardInfo(null)).toBeNull();
+  });
+
+  it("keeps working when images.large is missing", () => {
+    const card = toCardInfo({ ...RAW, images: { small: "s.png" } });
+    expect(card?.imageLarge).toBe("s.png");
+  });
+});

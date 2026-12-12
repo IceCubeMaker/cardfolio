@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+.DS_Store
+npm-debug.log*
+# editor
+.idea/
+.vscode/
+# throwaway screenshots
+shots/
+*.bak
