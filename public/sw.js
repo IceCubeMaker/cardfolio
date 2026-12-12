@@ -1,7 +1,7 @@
 /* Cardfolio service worker: app-shell caching so the installed web app
    opens instantly and loads without a network. Card prices and images are
    always fetched live (cross-origin requests are left untouched). */
-const CACHE = "cardfolio-v2";
+const CACHE = "cardfolio-v3";
 const SHELL = [
   "./",
   "./index.html",
