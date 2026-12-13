@@ -108,7 +108,9 @@ function errorText(err: unknown): string {
  * Finds the card in a capture and warps it upright; falls back to the
  * untouched crop when no card-like quadrilateral is confident.
  */
-async function straighten(canvas: HTMLCanvasElement): Promise<HTMLCanvasElement> {
+async function straighten(
+  canvas: HTMLCanvasElement,
+): Promise<HTMLCanvasElement> {
   try {
     const quad = locateCard(canvas, { minArea: 0.25 });
     if (quad && quad.score >= 0.55 && quadSkew(quad) >= 0.03) {
@@ -195,6 +197,8 @@ export function Scan({
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
   const modelChipShownRef = useRef(false);
+  const embedBudgetRef = useRef(1500);
+  const embedSlowRef = useRef(false);
   const parallelOkRef = useRef(true);
   const attemptStartedRef = useRef(0);
   const attemptsRef = useRef(0);
@@ -381,24 +385,36 @@ export function Scan({
       let embedDiag = "embed —";
       const readyNow = peekReadyEmbeddings();
       const hasVision = readyNow !== null;
-      if (readyNow) {
+      if (readyNow && embedSlowRef.current) {
+        embedDiag = "embed skipped (slow device)";
+      }
+      if (readyNow && !embedSlowRef.current) {
         try {
           const sigNow = frameSignature(canvas);
           const cachedEmbed = lastEmbedRef.current;
           let hits: EmbeddingHit[];
-          if (
-            cachedEmbed &&
-            meanAbsDiff(cachedEmbed.sig, sigNow) < 2.5
-          ) {
+          if (cachedEmbed && meanAbsDiff(cachedEmbed.sig, sigNow) < 2.5) {
             // Frame barely changed: reuse the last embedding + search
             // instead of paying both again on the main thread.
             photoVec = cachedEmbed.vec;
             hits = cachedEmbed.hits;
           } else {
+            const embedStart = performance.now();
             photoVec = await withTimeout(
               embedCanvas(canvas, readyNow.session),
-              3000,
+              embedBudgetRef.current,
             ).catch(() => null);
+            const embedMs = performance.now() - embedStart;
+            if (!photoVec) {
+              embedDiag = "embed timeout";
+              embedSlowRef.current = true;
+            } else {
+              embedBudgetRef.current = Math.min(
+                4000,
+                Math.max(1200, embedMs * 1.6),
+              );
+              if (embedMs > 2000) embedSlowRef.current = true;
+            }
             if (!photoVec || tokenRef.current !== token) {
               if (tokenRef.current !== token) return;
               hits = [];
@@ -425,11 +441,7 @@ export function Scan({
             // If this orientation embeds weakly, try the raw crop and
             // switch the whole attempt to whichever orients correctly.
             const rawCrop = rawCropRef.current;
-            if (
-              rawCrop &&
-              rawCrop !== canvas &&
-              (hits[0]?.score ?? 0) < 0.62
-            ) {
+            if (rawCrop && rawCrop !== canvas && (hits[0]?.score ?? 0) < 0.62) {
               const rawVec = await withTimeout(
                 embedCanvas(rawCrop, readyNow.session),
                 3000,
@@ -445,7 +457,10 @@ export function Scan({
                   for (const hit of hits) {
                     const prev = bestCosRef.current.get(hit.id);
                     if (!prev || hit.score > prev.score) {
-                      bestCosRef.current.set(hit.id, { score: hit.score, at: seq });
+                      bestCosRef.current.set(hit.id, {
+                        score: hit.score,
+                        at: seq,
+                      });
                     } else {
                       prev.at = seq;
                     }
@@ -1270,17 +1285,7 @@ export function Scan({
     <div className="scan">
       <div className="stage">
         <div className="viewport">
-          {preview ? (
-            <img className="shot" src={preview} alt="Captured card" />
-          ) : (
-            <video
-              ref={videoRef}
-              className="video"
-              muted
-              playsInline
-              autoPlay
-            />
-          )}
+          <video ref={videoRef} className="video" muted playsInline autoPlay />
 
           {!preview && phase !== "error" ? (
             <div

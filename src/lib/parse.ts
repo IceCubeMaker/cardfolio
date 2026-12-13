@@ -131,7 +131,20 @@ export function mergeScanGuess(
   stripConfidence?: number,
 ): ScanGuess {
   const fromStrip = stripName ? cleanCardName(stripName) : "";
-  const candidates = [fromStrip, full.name, ...full.alternates]
+  // The strip is a rescue, not an override: if both reads exist, trust
+  // whichever OCR was more confident (a garbage strip read must not
+  // clobber a readable full-frame name).
+  const stripWins =
+    fromStrip.length >= 3 &&
+    (full.name.length < 3 ||
+      stripConfidence == null ||
+      full.confidence == null ||
+      stripConfidence >= full.confidence);
+  const candidates = [
+    ...(stripWins ? [fromStrip] : [full.name]),
+    ...full.alternates,
+    ...(stripWins ? [] : [fromStrip]),
+  ]
     .map((n) => n.trim())
     .filter(
       (n, i, arr) =>
@@ -147,7 +160,7 @@ export function mergeScanGuess(
     number: found?.number ?? full.number,
     total: found?.total ?? full.total,
     confidence:
-      fromStrip && name === fromStrip ? stripConfidence : full.confidence,
+      stripWins && name === fromStrip ? stripConfidence : full.confidence,
     raw: full.raw,
   };
 }
