@@ -314,6 +314,15 @@ export function locateCard(
       points = [points[1], points[2], points[3], points[0]];
     }
 
+    // The extreme-point polygon must closely match the solid region;
+    // a leg/shirt silhouette produces a polygon far from rectangular
+    // or far larger than the region itself.
+    const fillRatio = polygonArea(points) / Math.max(1, area * sx * sy);
+    if (fillRatio < 0.72 || fillRatio > 1.2) {
+      opts.onReject?.("shape", { fillRatio });
+      return null;
+    }
+
     const rect = polygonArea(points) / Math.max(1, bboxArea(points));
     const longSide = Math.max(
       dist(points[0], points[1]),

@@ -184,6 +184,7 @@ export function Scan({
   const poolNameRef = useRef("");
   const setsRef = useRef<SetLite[]>([]);
   const visualCacheRef = useRef(new Map<string, VisualFeatures>());
+  const rawCropRef = useRef<HTMLCanvasElement | null>(null);
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
   const modelChipShownRef = useRef(false);
@@ -331,6 +332,7 @@ export function Scan({
 
     try {
       const cropped = cropToCanvas(video, wide, 1000);
+      rawCropRef.current = cropped;
       return straighten(cropped);
     } catch {
       return null;
@@ -385,6 +387,38 @@ export function Scan({
             }
             for (const [id, v] of bestCosRef.current) {
               if (v.at < seq - 2) bestCosRef.current.delete(id);
+            }
+            // Warp may have rotated/flipped the card (garbage OCR too).
+            // If this orientation embeds weakly, try the raw crop and
+            // switch the whole attempt to whichever orients correctly.
+            const rawCrop = rawCropRef.current;
+            if (
+              rawCrop &&
+              rawCrop !== canvas &&
+              (hits[0]?.score ?? 0) < 0.62
+            ) {
+              const rawVec = await withTimeout(
+                embedCanvas(rawCrop, readyNow.session),
+                3000,
+              ).catch(() => null);
+              if (rawVec && tokenRef.current === token) {
+                const rawHits = searchIndex(rawVec, readyNow.index, 10);
+                if ((rawHits[0]?.score ?? 0) > (hits[0]?.score ?? 0) + 0.08) {
+                  photoVec = rawVec;
+                  canvas = rawCrop;
+                  hits.length = 0;
+                  hits.push(...rawHits);
+                  for (const hit of hits) {
+                    const prev = bestCosRef.current.get(hit.id);
+                    if (!prev || hit.score > prev.score) {
+                      bestCosRef.current.set(hit.id, { score: hit.score, at: seq });
+                    } else {
+                      prev.at = seq;
+                    }
+                  }
+                }
+              }
+              if (tokenRef.current !== token) return;
             }
             const best = [...bestCosRef.current.entries()]
               .sort((a, b) => b[1].score - a[1].score)
