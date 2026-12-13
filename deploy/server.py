@@ -84,12 +84,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         elif path.startswith("/models/"):
             # Vision model + index never change between deploys that ship them.
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-        # Cross-origin isolation unlocks SharedArrayBuffer -> multi-threaded
-        # WASM. Safe to enable again: card images now load same-origin via
-        # the /img proxy, and every remaining cross-origin load is CORS-mode
-        # (fonts, jsdelivr, pokemontcg API) which COEP permits.
+        # COOP only, NO COEP: credentialless broke scanning on the phone
+        # (worker/upload paths hang under it on that Chrome), even with
+        # same-origin images. WASM runs single-threaded without isolation
+        # (runtime-detected), which works reliably everywhere.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         super().end_headers()
 
 
