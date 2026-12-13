@@ -385,6 +385,7 @@ export function Scan({
       // Start OCR immediately: it runs in its own worker, in parallel
       // with the embedding pass below (also a worker, off the main
       // thread). Wall-clock per attempt is whichever finishes first.
+      setDiag((prev) => ({ ...prev, last: "attempt running…" }));
       const ocrPromise = observeCanvas(
         canvas,
         () => undefined,
@@ -1081,7 +1082,7 @@ export function Scan({
         setScanning(false);
       }
       tickCountRef.current += 1;
-      if (tickCountRef.current % 7 === 0) {
+      if (tickCountRef.current % 7 === 0 || tickCountRef.current === 1) {
         const t = tickCountRef.current;
         setDiag((prev) => (prev.tick === t ? prev : { ...prev, tick: t }));
       }
