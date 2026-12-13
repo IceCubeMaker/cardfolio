@@ -216,7 +216,9 @@ export function imageToCanvas(
  * are unevenly lit; normalising helps Tesseract far more than raw pixels do.
  * Falls back to the source canvas on any failure.
  */
-export function preprocessCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+export async function preprocessCanvas(
+  source: HTMLCanvasElement,
+): Promise<HTMLCanvasElement> {
   try {
     const out = document.createElement("canvas");
     out.width = source.width;
@@ -228,14 +230,19 @@ export function preprocessCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
     const px = image.data;
     const hist = new Uint32Array(256);
     const lum = new Uint8Array(out.width * out.height);
-    for (let i = 0, j = 0; i < px.length; i += 4, j++) {
-      const y = Math.round(
-        px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114,
-      );
-      lum[j] = y;
-      hist[y]++;
-    }
     const total = lum.length;
+    // Chunked with yields: a 1000px photo is ~1.4M pixels and a single
+    // synchronous pass blocks touch input for hundreds of ms.
+    for (let base = 0; base < total; base += 50000) {
+      const end = Math.min(total, base + 50000);
+      for (let j = base; j < end; j++) {
+        const i = j * 4;
+        const y = Math.round(px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114);
+        lum[j] = y;
+        hist[y]++;
+      }
+      if (end < total) await new Promise((r) => setTimeout(r, 0));
+    }
     let lo = 0;
     let acc = 0;
     while (lo < 255 && acc < total * 0.02) {
@@ -249,15 +256,16 @@ export function preprocessCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
       hi--;
     }
     const range = Math.max(1, hi - lo);
-    for (let j = 0; j < lum.length; j++) {
-      const mapped = Math.max(
-        0,
-        Math.min(255, Math.round(((lum[j] - lo) * 255) / range)),
-      );
-      const i = j * 4;
-      px[i] = mapped;
-      px[i + 1] = mapped;
-      px[i + 2] = mapped;
+    for (let base = 0; base < total; base += 50000) {
+      const end = Math.min(total, base + 50000);
+      for (let j = base; j < end; j++) {
+        const mapped = Math.max(0, Math.min(255, Math.round(((lum[j] - lo) * 255) / range)));
+        const i = j * 4;
+        px[i] = mapped;
+        px[i + 1] = mapped;
+        px[i + 2] = mapped;
+      }
+      if (end < total) await new Promise((r) => setTimeout(r, 0));
     }
     ctx.putImageData(image, 0, 0);
     return out;
@@ -335,7 +343,7 @@ export async function scanCanvas(
   onProgress: ProgressFn,
 ): Promise<ScanGuess> {
   onProgress("Reading the card name", 0.15);
-  const nameStrip = preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
+  const nameStrip = await preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
   const stripResult = await recognize(nameStrip, onProgress, "6");
   const stripGuess = parseScan({
     ...stripResult,
@@ -346,7 +354,7 @@ export async function scanCanvas(
   const stripName = stripGuess.name || null;
 
   onProgress("Reading the card number", 0.45);
-  const numberStrip = preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
+  const numberStrip = await preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
   const numberResult = await recognize(numberStrip, onProgress, "6");
   const fromNumber = extractNumber(numberResult.text);
 
@@ -361,7 +369,7 @@ export async function scanCanvas(
   }
 
   onProgress("Reading the full card", 0.6);
-  const fullResult = await recognize(preprocessCanvas(canvas), onProgress);
+  const fullResult = await recognize(await preprocessCanvas(canvas), onProgress);
   const fullGuess = parseScan(fullResult);
   return mergeScanGuess(fullGuess, stripName, numberResult.text);
 }
@@ -403,7 +411,7 @@ export async function observeCanvas(
   // pass. Focused strips only run as rescue when something is missing —
   // that is what makes the common case fast.
   onProgress("Reading the card", 0.2);
-  const fullResult = await recognize(preprocessCanvas(src), onProgress);
+  const fullResult = await recognize(await preprocessCanvas(src), onProgress);
   const fullGuess = parseScan(fullResult);
 
   let stripName: string | null = null;
@@ -413,7 +421,7 @@ export async function observeCanvas(
     onProgress("Reading the card name", 0.5);
     // Top 40% rather than 26%: the capture region includes a margin above
     // the guide, so the printed name can sit lower within the crop.
-    const nameStrip = preprocessCanvas(cropBand(src, 0.04, 0.42, 1.4));
+    const nameStrip = await preprocessCanvas(cropBand(src, 0.04, 0.42, 1.4));
     const stripResult = await recognize(nameStrip, onProgress, "6");
     const stripGuess = parseScan(stripResult);
     stripName = stripGuess.name || null;
@@ -431,7 +439,7 @@ export async function observeCanvas(
 
   if (!guess.number) {
     onProgress("Reading the card number", 0.7);
-    const numberStrip = preprocessCanvas(cropBand(src, 0.8, 1, 1.8));
+    const numberStrip = await preprocessCanvas(cropBand(src, 0.8, 1, 1.8));
     const numberResult = await recognize(numberStrip, onProgress, "6");
     guess = mergeScanGuess(
       fullGuess,

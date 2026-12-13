@@ -171,10 +171,12 @@ export function Scan({
     presentable: false,
   });
   const [stageNote, setStageNote] = useState("");
-  const [diag, setDiag] = useState<{ model: string; last: string }>({
+  const [diag, setDiag] = useState<{ model: string; last: string; tick: number }>({
     model: "—",
     last: "—",
+    tick: 0,
   });
+  const tickCountRef = useRef(0);
 
   const busyRef = useRef(false);
   const tokenRef = useRef(0);
@@ -1073,6 +1075,11 @@ export function Scan({
         void resetOcrWorker();
         setScanning(false);
       }
+      tickCountRef.current += 1;
+      if (tickCountRef.current % 7 === 0) {
+        const t = tickCountRef.current;
+        setDiag((prev) => (prev.tick === t ? prev : { ...prev, tick: t }));
+      }
       const canvas = grabGuideCanvas();
       if (canvas) {
         const sig = frameSignature(canvas);
@@ -1127,7 +1134,11 @@ export function Scan({
             prev && prev.info?.startsWith("Hold steady") ? null : prev,
           );
           try {
-            await performScan(await straighten(canvas), false, quality);
+            await performScan(
+              failStreakRef.current >= 3 ? canvas : await straighten(canvas),
+              false,
+              quality,
+            );
           } catch {
             /* a failed attempt just retries on the next tick */
           }
@@ -1382,7 +1393,7 @@ export function Scan({
             </p>
             <details className="scan-diag">
               <summary>Diagnostics</summary>
-              <pre>{`model: ${diag.model}\nlast attempt: ${diag.last}`}</pre>
+              <pre>{`model: ${diag.model}\nlast attempt: ${diag.last}\nticks: ${diag.tick}`}</pre>
             </details>
           </div>
         ) : null}
