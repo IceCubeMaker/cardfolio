@@ -3,6 +3,7 @@ import type { CardDetail, Observation } from "../src/types";
 import {
   addObservation,
   canonicalizeName,
+  confidenceReport,
   emptyEvidence,
   isDecided,
   nameSimilarity,
@@ -308,6 +309,43 @@ describe("presentationTop", () => {
     expect(presentationTop([fake("a", 65), fake("b", 50)])?.card.id).toBe("a");
     expect(presentationTop([fake("a", 62), fake("b", 55)])).toBeNull();
     expect(presentationTop([fake("a", 59), fake("b", 0)])).toBeNull();
+  });
+});
+
+describe("confidenceReport", () => {
+  it("is zero with no evidence", () => {
+    expect(confidenceReport(null)).toMatchObject({ pct: 0, alive: 0 });
+    expect(confidenceReport([]).pct).toBe(0);
+  });
+
+  it("rises with artwork cosine alone", () => {
+    expect(confidenceReport(null, 0.9).pct).toBeGreaterThan(90);
+    expect(confidenceReport(null, 0.5).pct).toBeLessThan(40);
+  });
+
+  it("rises with a strong, clear evidence leader and flags presentable", () => {
+    const scored = scoreCandidates(
+      [a, b],
+      evidenceFrom({
+        name: "Archeops",
+        setId: "swsh12",
+        setName: "Silver Tempest",
+        hp: 150,
+      }),
+    );
+    const report = confidenceReport(scored);
+    expect(report.topName).toBe("Archeops");
+    expect(report.alive).toBe(1);
+    expect(report.presentable).toBe(true);
+    expect(report.pct).toBeGreaterThan(70);
+  });
+
+  it("stays low for a contested tie", () => {
+    const scored = scoreCandidates([a, b], evidenceFrom({ name: "Archeops" }));
+    const report = confidenceReport(scored);
+    expect(report.presentable).toBe(false);
+    expect(report.pct).toBeLessThan(60);
+    expect(report.alive).toBe(2);
   });
 });
 

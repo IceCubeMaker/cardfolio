@@ -19,6 +19,8 @@ import {
   emptyEvidence,
   isDecided,
   presentationTop,
+  confidenceReport,
+  type ConfidenceReport,
   progressHint,
   scoreCandidates,
   summarizeEvidence,
@@ -158,6 +160,7 @@ export function Scan({
     info?: string;
   } | null>(null);
   const [torchOn, setTorchOn] = useState(false);
+  const [confidence, setConfidence] = useState<ConfidenceReport | null>(null);
 
   const busyRef = useRef(false);
   const tokenRef = useRef(0);
@@ -376,6 +379,9 @@ export function Scan({
               .sort((a, b) => b[1].score - a[1].score)
               .slice(0, 3)
               .map(([id, v]) => ({ id, score: v.score }));
+            if (best[0]) {
+              setConfidence(confidenceReport(null, best[0].score));
+            }
             const topNow = hits[0];
             const useBest = Boolean(
               best[0] &&
@@ -417,6 +423,7 @@ export function Scan({
                 setSearchError("");
                 setAdded({});
                 setLiveGuess(null);
+                setConfidence(null);
                 setPhase("results");
                 try {
                   navigator.vibrate?.(25);
@@ -615,6 +622,12 @@ export function Scan({
       }
 
       const hint = progressHint(evidenceRef.current, scored);
+      {
+        const bestCosTop = [...bestCosRef.current.values()].sort(
+          (a, b) => b.score - a.score,
+        )[0]?.score;
+        setConfidence(confidenceReport(scored, bestCosTop));
+      }
 
       const presentTop = scored ? presentationTop(scored) : null;
       const forcedTop =
@@ -647,6 +660,7 @@ export function Scan({
           setSearchError("");
           setAdded({});
           setLiveGuess(null);
+          setConfidence(null);
           setPhase("results");
           try {
             navigator.vibrate?.(25);
@@ -693,7 +707,7 @@ export function Scan({
         setCandidates([]);
         setAdded({});
         setLiveGuess(null);
-        setProgress({ label: "Reading the card", pct: 0.05 });
+        setConfidence({ label: "Reading the card", pct: 0.05 });
         setScanning(true);
       }
 
@@ -703,7 +717,7 @@ export function Scan({
           return;
         }
         let parsed = await scanCanvas(canvas, (label, pct) => {
-          if (manual) setProgress({ label, pct: pct ?? 0 });
+          if (manual) setConfidence({ label, pct: pct ?? 0 });
         });
         if (tokenRef.current !== token) return;
 
@@ -823,6 +837,7 @@ export function Scan({
         );
         setAdded({});
         setLiveGuess(null);
+        setConfidence(null);
         setPhase("results");
         try {
           navigator.vibrate?.(25);
@@ -939,6 +954,7 @@ export function Scan({
       return !value;
     });
     setLiveGuess(null);
+    setConfidence(null);
     lastSigRef.current = null;
     lastAttemptSigRef.current = null;
   }, []);
@@ -962,7 +978,7 @@ export function Scan({
       setPhase("reading");
       setError("");
       setPreview(null);
-      setProgress({ label: "Preparing photo", pct: 0.04 });
+      setConfidence({ label: "Preparing photo", pct: 0.04 });
       try {
         const bitmap = await createImageBitmap(file);
         let canvas: HTMLCanvasElement;
@@ -1025,6 +1041,7 @@ export function Scan({
     setError("");
     setAdded({});
     setLiveGuess(null);
+    setConfidence(null);
     setPhase(streamRef.current ? "live" : "error");
   }, []);
 
@@ -1102,7 +1119,7 @@ export function Scan({
                 <div className="progress">
                   <span
                     style={{
-                      width: `${Math.round((progress.pct || 0) * 100)}%`,
+                      width: `${Math.round((confidence.pct || 0) * 100)}%`,
                     }}
                   />
                 </div>
@@ -1117,6 +1134,34 @@ export function Scan({
             </div>
           ) : null}
         </div>
+
+        {phase === "live" && confidence ? (
+          <div className="scan-progress" role="status" aria-live="polite">
+            <div className="scan-progress-head">
+              <span>
+                {confidence.presentable
+                  ? "Ready — check the match below"
+                  : confidence.topName
+                    ? `Best match: ${confidence.topName}`
+                    : "Listening for a card…"}
+              </span>
+              <strong>{confidence.pct}%</strong>
+            </div>
+            <div className="scan-progress-bar">
+              <span
+                className={confidence.presentable ? "ok" : ""}
+                style={{ width: `${confidence.pct}%` }}
+              />
+            </div>
+            <p className="scan-progress-sub">
+              {confidence.alive > 1
+                ? `${confidence.alive} possibilities left — keep holding it up`
+                : confidence.alive === 1
+                  ? "1 match left"
+                  : "Gathering evidence from each frame…"}
+            </p>
+          </div>
+        ) : null}
 
         <div className="stage-actions">
           <button
@@ -1286,7 +1331,7 @@ export function Scan({
             {reading ? (
               <div className="progress big">
                 <span
-                  style={{ width: `${Math.round((progress.pct || 0) * 100)}%` }}
+                  style={{ width: `${Math.round((confidence.pct || 0) * 100)}%` }}
                 />
               </div>
             ) : null}

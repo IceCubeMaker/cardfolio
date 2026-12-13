@@ -528,6 +528,39 @@ export function presentationTop(
   return null;
 }
 
+export interface ConfidenceReport {
+  /** 0..100 — how settled the identification is. */
+  pct: number;
+  topName?: string;
+  alive: number;
+  presentable: boolean;
+}
+
+/**
+ * One-number summary for the scan progress bar: evidence score and margin
+ * from the candidate pool, blended with the best artwork cosine seen
+ * across recent frames (same mapping as embed.calibrateCosine).
+ */
+export function confidenceReport(
+  scored: ScoredCandidate[] | null,
+  bestCos?: number,
+): ConfidenceReport {
+  const alive = scored ? scored.filter((c) => !c.eliminated) : [];
+  const top = alive[0];
+  const margin = top ? (alive[1] ? top.score - alive[1].score : top.score) : 0;
+  const evidencePct = top
+    ? Math.min(1, (top.score / 110) * 0.75 + (margin / 60) * 0.25)
+    : 0;
+  const visualPct =
+    bestCos != null ? Math.max(0, Math.min(1, (bestCos - 0.35) / 0.55)) : 0;
+  return {
+    pct: Math.round(100 * Math.max(evidencePct, visualPct)),
+    topName: top?.card.name,
+    alive: alive.length,
+    presentable: scored ? presentationTop(scored) !== null : false,
+  };
+}
+
 /** One-line progress narration for the live chip / status area. */
 export function progressHint(
   evidence: Evidence,
