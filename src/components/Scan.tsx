@@ -161,6 +161,7 @@ export function Scan({
   } | null>(null);
   const [torchOn, setTorchOn] = useState(false);
   const [confidence, setConfidence] = useState<ConfidenceReport | null>(null);
+  const [stageNote, setStageNote] = useState("");
 
   const busyRef = useRef(false);
   const tokenRef = useRef(0);
@@ -340,14 +341,10 @@ export function Scan({
    */
   const autoObserve = useCallback(
     async (canvas: HTMLCanvasElement, token: number, quality = 1) => {
-      // Start OCR right away, in parallel with the embedding pass below
-      // (different worker threads). If embeddings present results first,
-      // the OCR result is simply ignored via the token check. After any
-      // OCR hang we drop back to sequential attempts (parallelOkRef).
-      const ocrPromise = parallelOkRef.current
-        ? observeCanvas(canvas, () => undefined, setsRef.current)
-        : null;
-      void ocrPromise?.catch(() => undefined);
+      // Sequential on purpose: running OCR and the embedding model at the
+      // same time exhausts memory on some phones and hangs the OCR worker
+      // (attempts then never complete). Embed first (fast exit when it
+      // presents), OCR only when needed.
 
       // Embedding pass first: track each candidate's BEST cosine across
       // recent frames — semi-OK pictures add up instead of waiting for
@@ -355,6 +352,7 @@ export function Scan({
       // best is confident and agrees with the current frame.
       let photoVec: Float32Array | null = null;
       const readyNow = peekReadyEmbeddings();
+      const hasVision = readyNow !== null;
       if (readyNow) {
         try {
           photoVec = await withTimeout(
@@ -440,12 +438,15 @@ export function Scan({
         if (tokenRef.current !== token) return;
       }
 
+      if (!hasVision && visionEnabled()) {
+        setStageNote("Vision model loading — scanning by text…");
+      }
       let parsed: ScanGuess;
       let observation: Observation;
       try {
         const settled = await withTimeout(
-          ocrPromise ?? observeCanvas(canvas, () => undefined, setsRef.current),
-          8000,
+          observeCanvas(canvas, () => undefined, setsRef.current),
+          6000,
         );
         parsed = settled.guess;
         observation =
@@ -453,9 +454,10 @@ export function Scan({
             ? { ...settled.observation, weight: quality }
             : settled.observation;
       } catch {
-        // Hung or crashed OCR: recycle the worker, go sequential, retry next tick.
+        // Hung or crashed OCR: recycle the worker and retry next tick.
         parallelOkRef.current = false;
         void resetOcrWorker();
+        setStageNote("Text reader timed out — retrying…");
         return;
       }
       attemptsRef.current += 1;
@@ -619,6 +621,18 @@ export function Scan({
         } catch {
           /* visual pass is a bonus, never fatal */
         }
+      }
+
+      if (scored) {
+        setStageNote("");
+      } else if (!poolRef.current && summary.name) {
+        setStageNote("Looking that name up…");
+      } else if (!summary.name) {
+        setStageNote(
+          hasVision
+            ? "No text read yet — fill the guide with the card"
+            : "No text read yet — vision model still loading",
+        );
       }
 
       const hint = progressHint(evidenceRef.current, scored);
@@ -1041,6 +1055,7 @@ export function Scan({
     setError("");
     setAdded({});
     setLiveGuess(null);
+    setStageNote("");
     setConfidence(null);
     setPhase(streamRef.current ? "live" : "error");
   }, []);
@@ -1154,11 +1169,12 @@ export function Scan({
               />
             </div>
             <p className="scan-progress-sub">
-              {confidence.alive > 1
+              {stageNote ||
+                (confidence.alive > 1
                 ? `${confidence.alive} possibilities left — keep holding it up`
                 : confidence.alive === 1
                   ? "1 match left"
-                  : "Gathering evidence from each frame…"}
+                  : "Gathering evidence from each frame…")}
             </p>
           </div>
         ) : null}
