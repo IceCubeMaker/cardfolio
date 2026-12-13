@@ -6,6 +6,8 @@ import {
   applyCardData,
   applyPrices,
   getSnapshot,
+  getValueHistory,
+  recordValueSnapshot,
   importJson,
   removeCard,
   replaceAll,
@@ -192,5 +194,20 @@ describe("collection store", () => {
     expect(updated).toBe(1);
     expect(getSnapshot().items[0].card.finishes?.[0]?.id).toBe("holofoil");
     expect(getSnapshot().pricesUpdatedAt).toBeNull();
+  });
+
+  it("records buys as value-history flow, but not price refreshes", () => {
+    replaceAll([]);
+    recordValueSnapshot(true); // clean baseline, clears pending flows
+    addCard(card("base1-9", { price: { eur: 10, usd: 11 } }));
+    expect(getValueHistory().pendingFlowEur).toBe(10);
+
+    applyPrices([card("base1-9", { price: { eur: 40, usd: 44 } })]);
+    expect(getValueHistory().pendingFlowEur).toBe(10);
+
+    const snap = recordValueSnapshot(true);
+    expect(snap?.eur).toBe(40);
+    expect(snap?.flowEur).toBe(10);
+    expect(getValueHistory().pendingFlowEur).toBe(0);
   });
 });

@@ -5,10 +5,13 @@ import type {
   Condition,
   OwnedCard,
   Totals,
+  ValueHistory,
+  ValueSnapshot,
 } from "../types";
-import { computeTotals, defaultFinish } from "./format";
+import { computeTotals, defaultFinish, netFlowBetween } from "./format";
 
 const STORAGE_KEY = "cardfolio.collection.v1";
+const HISTORY_KEY = "cardfolio.valueHistory.v1";
 
 function emptyState(): CollectionState {
   return { items: [], pricesUpdatedAt: null };
@@ -90,7 +93,129 @@ function persist(): void {
   }
 }
 
+/* ---------- collection value history (for the main-screen chart) ---------- */
+
+let valueHistoryCache: ValueHistory | null = null;
+
+function loadHistory(): ValueHistory {
+  const empty: ValueHistory = {
+    snapshots: [],
+    pendingFlowEur: 0,
+    pendingFlowUsd: 0,
+  };
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    const num = (v: unknown): number =>
+      typeof v === "number" && Number.isFinite(v) ? v : 0;
+    const snapshots = (
+      Array.isArray(parsed?.snapshots) ? parsed.snapshots : []
+    ).filter(
+      (s: any) =>
+        s &&
+        typeof s.at === "string" &&
+        [s.eur, s.usd, s.flowEur, s.flowUsd].every(
+          (n) => typeof n === "number" && Number.isFinite(n),
+        ),
+    ) as ValueSnapshot[];
+    return {
+      snapshots,
+      pendingFlowEur: num(parsed?.pendingFlowEur),
+      pendingFlowUsd: num(parsed?.pendingFlowUsd),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function persistHistory(h: ValueHistory): void {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(h));
+  } catch {
+    /* keep the in-memory history */
+  }
+}
+
+/**
+ * The value history, creating the genesis snapshot (today's total, zero
+ * flow) on first use. In demo mode the chart history stays empty and
+ * nothing is recorded.
+ */
+function ensureValueHistory(): ValueHistory {
+  if (isDemoRequested()) {
+    return { snapshots: [], pendingFlowEur: 0, pendingFlowUsd: 0 };
+  }
+  if (valueHistoryCache) return valueHistoryCache;
+  const history = loadHistory();
+  if (history.snapshots.length === 0) {
+    const totals = computeTotals(state.items);
+    history.snapshots.push({
+      at: new Date().toISOString(),
+      eur: totals.valueEur,
+      usd: totals.valueUsd,
+      flowEur: 0,
+      flowUsd: 0,
+    });
+    persistHistory(history);
+  }
+  valueHistoryCache = history;
+  return history;
+}
+
+/** Accumulate buy/sell/edit flows so the chart can subtract them out. */
+function recordPendingFlow(before: OwnedCard[], after: OwnedCard[]): void {
+  if (isDemoRequested()) return;
+  const flow = netFlowBetween(before, after);
+  if (flow.eur === 0 && flow.usd === 0) return;
+  const history = ensureValueHistory();
+  history.pendingFlowEur += flow.eur;
+  history.pendingFlowUsd += flow.usd;
+  persistHistory(history);
+}
+
+export function getValueHistory(): ValueHistory {
+  return ensureValueHistory();
+}
+
+/**
+ * Append a snapshot of the current totals (with the flows accumulated since
+ * the last one). At most one per hour unless forced; called after price
+ * refreshes land.
+ */
+export function recordValueSnapshot(
+  force = false,
+): ValueSnapshot | null {
+  if (isDemoRequested()) return null;
+  const history = ensureValueHistory();
+  const now = Date.now();
+  const last = history.snapshots[history.snapshots.length - 1];
+  if (!force && last && now - Date.parse(last.at) < 60 * 60 * 1000) {
+    return null;
+  }
+  const totals = computeTotals(state.items);
+  const snapshot: ValueSnapshot = {
+    at: new Date(now).toISOString(),
+    eur: totals.valueEur,
+    usd: totals.valueUsd,
+    flowEur: history.pendingFlowEur,
+    flowUsd: history.pendingFlowUsd,
+  };
+  history.snapshots.push(snapshot);
+  if (history.snapshots.length > 1000) {
+    history.snapshots = history.snapshots.slice(-1000);
+  }
+  history.pendingFlowEur = 0;
+  history.pendingFlowUsd = 0;
+  persistHistory(history);
+  return snapshot;
+}
+
+/* Genesis point, so flows from the first edit onwards have a baseline. */
+ensureValueHistory();
+
 function commit(next: CollectionState): void {
+  recordPendingFlow(state.items, next.items);
   state = next;
   persist();
   listeners.forEach((fn) => fn());
@@ -313,6 +438,7 @@ export function applyPrices(fresh: CardInfo[]): number {
     return { ...item, card: mergeCard(item.card, freshCard) };
   });
   commit({ items, pricesUpdatedAt: new Date().toISOString() });
+  if (updated > 0) recordValueSnapshot();
   return updated;
 }
 

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { OwnedCard } from "../src/types";
+import type { OwnedCard, ValueSnapshot } from "../src/types";
 import {
   computeTotals,
+  adjustedSeries,
   itemValue,
   money,
+  netFlowBetween,
   priceOf,
   pricesStale,
   relativeTime,
@@ -99,6 +101,75 @@ describe("computeTotals", () => {
       unique: 0,
       pricedShare: 0,
     });
+  });
+});
+
+describe("netFlowBetween", () => {
+  it("counts a pure price refresh as zero flow", () => {
+    const before = [owned({ uid: "a", name: "A", eur: 10, usd: 12 })];
+    const after = [owned({ uid: "a", name: "A", eur: 25, usd: 30 })];
+    expect(netFlowBetween(before, after)).toEqual({ eur: 0, usd: 0 });
+  });
+
+  it("counts bought cards positive and removed cards negative", () => {
+    const a = owned({ uid: "a", name: "A", eur: 10, usd: 12 });
+    const b = owned({ uid: "b", name: "B", eur: 5, usd: 6, quantity: 2 });
+    expect(netFlowBetween([], [a, b])).toEqual({ eur: 20, usd: 24 });
+    expect(netFlowBetween([a, b], [a])).toEqual({ eur: -10, usd: -12 });
+  });
+
+  it("counts quantity and condition edits at current prices", () => {
+    const before = [owned({ uid: "a", name: "A", eur: 10, usd: 10 })];
+    const after = [
+      owned({
+        uid: "a",
+        name: "A",
+        eur: 10,
+        usd: 10,
+        quantity: 2,
+        condition: "LP",
+      }),
+    ];
+    // 2 × €10 × 0.85 (LP) − €10 = €7 of "new money in", not a gain.
+    expect(netFlowBetween(before, after).eur).toBeCloseTo(7);
+  });
+});
+
+describe("adjustedSeries", () => {
+  const snap = (
+    eur: number,
+    flowEur = 0,
+    at = "2026-01-01T00:00:00.000Z",
+  ): ValueSnapshot => ({ at, eur, usd: eur, flowEur, flowUsd: flowEur });
+
+  it("does not move when a card is bought", () => {
+    const series = adjustedSeries(
+      [snap(100), snap(200, 100, "2026-01-02T00:00:00.000Z")],
+      "EUR",
+    );
+    expect(series.map((p) => p.value)).toEqual([100, 100]);
+  });
+
+  it("moves only with the repricing of cards already held", () => {
+    const series = adjustedSeries(
+      [
+        snap(100),
+        snap(150, 50, "2026-01-02T00:00:00.000Z"), // bought €50 of cards
+        snap(180, 0, "2026-01-03T00:00:00.000Z"), // basket repriced +20%
+        snap(120, -60, "2026-01-04T00:00:00.000Z"), // sold a €60 card
+      ],
+      "EUR",
+    );
+    expect(series.map((p) => p.value)).toEqual([100, 100, 120, 120]);
+  });
+
+  it("survives an empty start and an empty snapshot list", () => {
+    expect(adjustedSeries([], "EUR")).toEqual([]);
+    const series = adjustedSeries(
+      [snap(0), snap(50, 50, "2026-01-02T00:00:00.000Z")],
+      "EUR",
+    );
+    expect(series.map((p) => p.value)).toEqual([0, 0]);
   });
 });
 

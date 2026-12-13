@@ -56,6 +56,26 @@ export interface CollectionState {
   pricesUpdatedAt: string | null;
 }
 
+/**
+ * One point of collection-value history: the total at `at`, plus the net
+ * value of buys/sells/edits since the previous point ("flows"). The chart
+ * chain-links (value − flow) ratios, so buying a card never looks like a
+ * gain. Recorded in store.ts; see lib/format.ts adjustedSeries.
+ */
+export interface ValueSnapshot {
+  at: string;
+  eur: number;
+  usd: number;
+  flowEur: number;
+  flowUsd: number;
+}
+
+export interface ValueHistory {
+  snapshots: ValueSnapshot[];
+  pendingFlowEur: number;
+  pendingFlowUsd: number;
+}
+
 export interface Totals {
   valueEur: number;
   valueUsd: number;

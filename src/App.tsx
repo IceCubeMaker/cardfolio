@@ -11,6 +11,7 @@ import {
   replaceCardData,
   setCondition,
   setFinish,
+  getValueHistory,
   setQuantity,
   useCollection,
 } from "./lib/store";
@@ -364,6 +365,7 @@ export default function App() {
                 pricesUpdatedAt={pricesUpdatedAt}
                 refreshing={refreshing}
                 onRefresh={() => void refreshPrices()}
+                snapshots={getValueHistory().snapshots}
               />
 
               <div className="toolbar">

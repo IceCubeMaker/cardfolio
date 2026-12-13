@@ -1,4 +1,4 @@
-import type { Currency, OwnedCard } from "../types";
+import type { Currency, OwnedCard, ValueSnapshot } from "../types";
 import {
   computeTotals,
   displayNumber,
@@ -11,6 +11,7 @@ import {
   splitMoney,
 } from "../lib/format";
 import { Icon, LazyImage, Spinner } from "./ui";
+import { ValueChart } from "./ValueChart";
 
 export function EmptyCollection({
   onScan,
@@ -91,12 +92,14 @@ export function Summary({
   pricesUpdatedAt,
   refreshing,
   onRefresh,
+  snapshots,
 }: {
   items: OwnedCard[];
   currency: Currency;
   pricesUpdatedAt: string | null;
   refreshing: boolean;
   onRefresh: () => void;
+  snapshots: ValueSnapshot[];
 }) {
   // Same rules as everywhere else: finish price × condition × quantity.
   const totals = computeTotals(items);
@@ -155,6 +158,7 @@ export function Summary({
           {refreshing ? "Refreshing" : "Refresh prices"}
         </button>
       </div>
+      <ValueChart snapshots={snapshots} currency={currency} />
     </section>
   );
 }

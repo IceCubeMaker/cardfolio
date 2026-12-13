@@ -524,6 +524,99 @@ a {
   margin-left: 4px;
 }
 
+/* ---------- value-over-time chart (ValueChart.tsx) ---------- */
+
+.value-chart {
+  grid-column: 1 / -1;
+  margin-top: 26px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+
+.vc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.vc-change {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  white-space: nowrap;
+}
+
+.vc-change.up,
+.value-chart.up .vc-line,
+.value-chart.up .vc-dot {
+  color: var(--ok);
+}
+
+.vc-change.down,
+.value-chart.down .vc-line,
+.value-chart.down .vc-dot {
+  color: var(--danger);
+}
+
+.vc-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.vc-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.vc-axis {
+  fill: var(--ink-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.vc-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.vc-dot {
+  fill: currentColor;
+  stroke: var(--bg, #0b0b0d);
+  stroke-width: 1.5;
+}
+
+.vc-stop-a {
+  stop-opacity: 0.22;
+}
+
+.vc-stop-b {
+  stop-opacity: 0;
+}
+
+.value-chart.up .vc-stop-a,
+.value-chart.up .vc-stop-b {
+  stop-color: var(--ok);
+}
+
+.value-chart.down .vc-stop-a,
+.value-chart.down .vc-stop-b {
+  stop-color: var(--danger);
+}
+
+.vc-note {
+  margin: 6px 0 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* ---------- toolbar ---------- */
 
 .toolbar {
