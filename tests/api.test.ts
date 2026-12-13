@@ -7,6 +7,7 @@ import {
   toCardInfo,
   parseNameNumber,
   searchCardsByName,
+  searchCardsDetailed,
   widenedAttempts,
 } from "../src/lib/api";
 
@@ -172,6 +173,23 @@ describe("parseNameNumber", () => {
   it("leaves plain names alone", () => {
     expect(parseNameNumber("Mr. Mime")).toEqual({ name: "Mr. Mime" });
     expect(parseNameNumber("Porygon-Z")).toEqual({ name: "Porygon-Z" });
+  });
+});
+
+describe("searchCardsDetailed resilience", () => {
+  it("fails fast on persistent 5xx instead of trying every widened query", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response("bad gateway", { status: 502 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const cards = await searchCardsDetailed("Pikachu");
+      expect(cards).toEqual([]);
+      // One widened query x getJson's 3 retries, not ~7 queries x 3.
+      expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

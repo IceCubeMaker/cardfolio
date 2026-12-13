@@ -315,13 +315,18 @@ export async function searchCardsByName(
  * Same widening search as searchCardsByName, but with the full card records
  * (HP, artist, attacks…) the incremental identifier eliminates candidates with.
  */
+const detailedPoolCache = new Map<string, CardDetail[]>();
+
 export async function searchCardsDetailed(
   name: string,
   opts: { number?: string; pageSize?: number } = {},
 ): Promise<CardDetail[]> {
   const clean = sanitizeName(name);
   if (clean.length < 2) return [];
-  const pageSize = opts.pageSize ?? 250;
+  const cacheKey = `${clean.toLowerCase()}|${opts.number ?? ""}`;
+  const cached = detailedPoolCache.get(cacheKey);
+  if (cached) return cached;
+  const pageSize = opts.pageSize ?? 100;
 
   for (const q of widenedAttempts(clean, opts.number)) {
     try {
@@ -329,9 +334,15 @@ export async function searchCardsDetailed(
       const cards = raw
         .map(toCardDetail)
         .filter((c): c is CardDetail => c !== null);
-      if (cards.length > 0) return cards;
+      if (cards.length > 0) {
+        detailedPoolCache.set(cacheKey, cards);
+        return cards;
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) throw err;
+      // API is down right now (getJson already retried): fail fast so the
+      // scan attempt ends quickly and the next one can retry the pool.
+      if (err instanceof ApiError && err.status >= 500) return [];
     }
   }
   return [];

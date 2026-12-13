@@ -32,6 +32,7 @@ import {
   calibrateCosine,
   candidateCosines,
   embedCanvas,
+  embeddingLoadState,
   peekReadyEmbeddings,
   prewarmEmbeddings,
   searchIndex,
@@ -166,6 +167,10 @@ export function Scan({
     presentable: false,
   });
   const [stageNote, setStageNote] = useState("");
+  const [diag, setDiag] = useState<{ model: string; last: string }>({
+    model: "—",
+    last: "—",
+  });
 
   const busyRef = useRef(false);
   const tokenRef = useRef(0);
@@ -366,6 +371,10 @@ export function Scan({
           if (photoVec && tokenRef.current === token) {
             const seq = (attemptSeqRef.current += 1);
             const hits = searchIndex(photoVec, readyNow.index, 10);
+            setDiag((prev) => ({
+              ...prev,
+              last: `embed top ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`,
+            }));
             for (const hit of hits) {
               const prev = bestCosRef.current.get(hit.id);
               if (!prev || hit.score > prev.score) {
@@ -462,6 +471,7 @@ export function Scan({
         parallelOkRef.current = false;
         void resetOcrWorker();
         setStageNote("Text reader timed out — retrying…");
+        setDiag((prev) => ({ ...prev, last: "ocr: timeout" }));
         {
           const bestCosTop = [...bestCosRef.current.values()].sort(
             (a, b) => b.score - a.score,
@@ -509,9 +519,10 @@ export function Scan({
         const votesNeeded = poolRef.current ? 2 : 1;
         if ((nameVote?.votes ?? 0) >= votesNeeded) {
           const wanted = summary.name;
-          const pool = await searchCardsDetailed(wanted, {
-            number: summary.number,
-          });
+          const pool = await withTimeout(
+            searchCardsDetailed(wanted, { number: summary.number }),
+            8000,
+          ).catch(() => [] as CardDetail[]);
           if (tokenRef.current !== token) return;
           poolNameRef.current = wanted;
           poolRef.current = pool.length > 0 ? pool : null;
@@ -538,9 +549,10 @@ export function Scan({
                   names: { [hit.name]: 2 },
                 };
                 summary = summarizeEvidence(evidenceRef.current);
-                const pool = await searchCardsDetailed(hit.name, {
-                  number: summary.number,
-                });
+                const pool = await withTimeout(
+                  searchCardsDetailed(hit.name, { number: summary.number }),
+                  8000,
+                ).catch(() => [] as CardDetail[]);
                 if (tokenRef.current !== token) return;
                 poolNameRef.current = hit.name;
                 poolRef.current = pool.length > 0 ? pool : null;
@@ -637,6 +649,10 @@ export function Scan({
         }
       }
 
+      setDiag((prev) => ({
+        ...prev,
+        last: `ocr "${parsed.name || "no text"}" · pool ${poolRef.current?.length ?? 0}`,
+      }));
       if (scored) {
         setStageNote("");
       } else if (!poolRef.current && summary.name) {
@@ -898,7 +914,7 @@ export function Scan({
     const tick = async () => {
       if (cancelled) return;
       // Watchdog: a hung attempt (dead OCR worker) must never freeze scanning.
-      if (busyRef.current && Date.now() - attemptStartedRef.current > 12000) {
+      if (busyRef.current && Date.now() - attemptStartedRef.current > 25000) {
         tokenRef.current += 1;
         busyRef.current = false;
         parallelOkRef.current = false;
@@ -920,6 +936,14 @@ export function Scan({
           }
         } else {
           modelChipShownRef.current = false;
+        }
+        {
+          const ls = embeddingLoadState();
+          const modelStr =
+            ls.state === "failed" ? `failed (${ls.error})` : ls.state;
+          setDiag((prev) =>
+            prev.model === modelStr ? prev : { ...prev, model: modelStr },
+          );
         }
         // Keep the confidence bar fed from artwork matches even while
         // OCR attempts are still in flight or failing.
@@ -1202,6 +1226,10 @@ export function Scan({
                     ? "1 match left"
                     : "Gathering evidence from each frame…")}
             </p>
+            <details className="scan-diag">
+              <summary>Diagnostics</summary>
+              <pre>{`model: ${diag.model}\nlast attempt: ${diag.last}`}</pre>
+            </details>
           </div>
         ) : null}
 

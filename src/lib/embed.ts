@@ -61,6 +61,32 @@ function metaUrl(): string {
   return `${import.meta.env.BASE_URL}models/index-meta.json`;
 }
 
+export type EmbeddingLoadState = "idle" | "loading" | "ready" | "failed";
+
+let loadState: EmbeddingLoadState = "idle";
+let loadError = "";
+
+/** Current model/index load state, for the on-screen diagnostics readout. */
+export function embeddingLoadState(): {
+  state: EmbeddingLoadState;
+  error: string;
+} {
+  return { state: loadState, error: loadError };
+}
+
+function raceTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(label)), ms),
+    ),
+  ]);
+}
+
 async function loadSession(): Promise<EmbeddingSession> {
   const ort = await import("onnxruntime-web");
   ort.env.wasm.wasmPaths = WASM_PATHS;
@@ -69,14 +95,20 @@ async function loadSession(): Promise<EmbeddingSession> {
   }
   const url = modelUrl();
   try {
-    const session = await ort.InferenceSession.create(url, {
-      executionProviders: ["webgpu"],
-    });
+    // WebGPU session creation can HANG (never resolve/reject) on some
+    // Android Chrome builds — race it and fall back to WASM.
+    const session = await raceTimeout(
+      ort.InferenceSession.create(url, { executionProviders: ["webgpu"] }),
+      6000,
+      "webgpu session timeout",
+    );
     return session as unknown as EmbeddingSession;
   } catch {
-    const session = await ort.InferenceSession.create(url, {
-      executionProviders: ["wasm"],
-    });
+    const session = await raceTimeout(
+      ort.InferenceSession.create(url, { executionProviders: ["wasm"] }),
+      20000,
+      "wasm session timeout",
+    );
     return session as unknown as EmbeddingSession;
   }
 }
@@ -194,6 +226,7 @@ export function setVisionEnabled(enabled: boolean): void {
 /** Starts loading model + index without blocking the caller. */
 export function prewarmEmbeddings(): void {
   if (!visionEnabled()) return;
+  if (loadState === "idle" || loadState === "failed") loadState = "loading";
   document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
   if (!sessionPromise) {
     sessionPromise = loadSession().catch((err) => {
@@ -211,6 +244,8 @@ export function prewarmEmbeddings(): void {
   void indexPromise.catch(() => undefined);
   void Promise.all([sessionPromise, indexPromise])
     .then(async ([session, index]) => {
+      loadState = "ready";
+      loadError = "";
       cachedReady = { session, index };
       document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
       // Warmup inference now, during camera start, so the first real
@@ -224,8 +259,10 @@ export function prewarmEmbeddings(): void {
         /* best-effort */
       }
     })
-    .catch(() => {
+    .catch((err) => {
       cachedReady = null;
+      loadState = "failed";
+      loadError = String(err?.message ?? err).slice(0, 80);
     });
 }
 

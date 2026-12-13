@@ -1015,6 +1015,23 @@ a {
   color: var(--ink-3);
 }
 
+.scan-diag summary {
+  font-size: 11px;
+  color: var(--ink-3);
+  cursor: pointer;
+  user-select: none;
+}
+
+.scan-diag pre {
+  margin: 6px 0 0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .stage-actions {
   display: flex;
   align-items: center;
