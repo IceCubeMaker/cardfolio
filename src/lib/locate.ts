@@ -336,6 +336,31 @@ export function locateCard(
   }
 }
 
+/**
+ * How far the quad deviates from its axis-aligned bounding rectangle
+ * (0 = already upright, ~0.3 = strongly tilted). Used to skip the warp
+ * when the card is already straight.
+ */
+export function quadSkew(quad: Quad): number {
+  const p = quad.points;
+  const x0 = Math.min(p[0].x, p[3].x);
+  const x1 = Math.max(p[1].x, p[2].x);
+  const y0 = Math.min(p[0].y, p[1].y);
+  const y1 = Math.max(p[2].y, p[3].y);
+  const rect = [
+    { x: x0, y: y0 },
+    { x: x1, y: y0 },
+    { x: x1, y: y1 },
+    { x: x0, y: y1 },
+  ];
+  const span = Math.max(1, x1 - x0, y1 - y0);
+  let maxDev = 0;
+  for (let i = 0; i < 4; i++) {
+    maxDev = Math.max(maxDev, dist(p[i], rect[i]) / span);
+  }
+  return maxDev;
+}
+
 /** Solves H mapping src -> dst (both 4 points) as 8 unknowns, h33 = 1. */
 export function homography(src: Point[], dst: Point[]): number[] | null {
   const n = 8;
@@ -386,15 +411,6 @@ export function invert3(m: number[]): number[] | null {
   ];
 }
 
-/** Applies a flat 3x3 matrix (h33 = 1 style) to a point. */
-function apply(m: number[], x: number, y: number): Point {
-  const w = m[6] * x + m[7] * y + 1;
-  return {
-    x: (m[0] * x + m[1] * y + m[2]) / w,
-    y: (m[3] * x + m[4] * y + m[5]) / w,
-  };
-}
-
 /**
  * Warps the quadrilateral in `source` to an upright card canvas by
  * inverse-mapping every output pixel through the homography (bilinear).
@@ -433,26 +449,43 @@ export function warpQuad(
     if (!ctx) return null;
     const image = ctx.createImageData(outWidth, outHeight);
     const px = image.data;
+    // Inlined homography (no per-pixel allocation): the warp runs on every
+    // captured frame, so this loop is hot.
+    const [h0, h1, h2, h3, h4, h5, h6, h7] = fwd;
     for (let y = 0; y < outHeight; y++) {
       for (let x = 0; x < outWidth; x++) {
-        const p = apply(fwd, x, y);
-        if (p.x < 0 || p.y < 0 || p.x >= sw - 1 || p.y >= sh - 1) continue;
-        const x0 = Math.floor(p.x);
-        const y0 = Math.floor(p.y);
-        const fx = p.x - x0;
-        const fy = p.y - y0;
+        const wgt = h6 * x + h7 * y + 1;
+        const sx = (h0 * x + h1 * y + h2) / wgt;
+        const sy = (h3 * x + h4 * y + h5) / wgt;
+        if (sx < 0 || sy < 0 || sx >= sw - 1 || sy >= sh - 1) continue;
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        const fx = sx - x0;
+        const fy = sy - y0;
         const i00 = (y0 * sw + x0) * 4;
         const i10 = i00 + 4;
         const i01 = i00 + sw * 4;
         const i11 = i01 + 4;
         const o = (y * outWidth + x) * 4;
-        for (let c = 0; c < 3; c++) {
-          px[o + c] =
-            srcData[i00 + c] * (1 - fx) * (1 - fy) +
-            srcData[i10 + c] * fx * (1 - fy) +
-            srcData[i01 + c] * (1 - fx) * fy +
-            srcData[i11 + c] * fx * fy;
-        }
+        const w00 = (1 - fx) * (1 - fy);
+        const w10 = fx * (1 - fy);
+        const w01 = (1 - fx) * fy;
+        const w11 = fx * fy;
+        px[o] =
+          srcData[i00] * w00 +
+          srcData[i10] * w10 +
+          srcData[i01] * w01 +
+          srcData[i11] * w11;
+        px[o + 1] =
+          srcData[i00 + 1] * w00 +
+          srcData[i10 + 1] * w10 +
+          srcData[i01 + 1] * w01 +
+          srcData[i11 + 1] * w11;
+        px[o + 2] =
+          srcData[i00 + 2] * w00 +
+          srcData[i10 + 2] * w10 +
+          srcData[i01 + 2] * w01 +
+          srcData[i11 + 2] * w11;
         px[o + 3] = 255;
       }
     }

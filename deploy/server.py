@@ -84,10 +84,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         elif path.startswith("/models/"):
             # Vision model + index never change between deploys that ship them.
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-        # COOP only. COEP (even credentialless) blocked pokemontcg.io card
-        # images on the phone's Chrome, so no COEP: images load everywhere,
-        # WASM inference simply runs single-threaded where not isolated.
+        # Cross-origin isolation unlocks SharedArrayBuffer -> multi-threaded
+        # WASM. Safe to enable again: card images now load same-origin via
+        # the /img proxy, and every remaining cross-origin load is CORS-mode
+        # (fonts, jsdelivr, pokemontcg API) which COEP permits.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         super().end_headers()
 
 

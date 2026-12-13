@@ -45,7 +45,7 @@ import {
   scoreAgainst,
   type VisualFeatures,
 } from "../lib/visual";
-import { locateCard, warpQuad } from "../lib/locate";
+import { locateCard, quadSkew, warpQuad } from "../lib/locate";
 import {
   cropToCanvas,
   BLUR_FLOOR,
@@ -109,7 +109,7 @@ function errorText(err: unknown): string {
 function straighten(canvas: HTMLCanvasElement): HTMLCanvasElement {
   try {
     const quad = locateCard(canvas, { minArea: 0.25 });
-    if (quad && quad.score >= 0.55) {
+    if (quad && quad.score >= 0.55 && quadSkew(quad) >= 0.03) {
       const warped = warpQuad(canvas, quad, 630, 880);
       if (warped) return warped;
     }
@@ -406,15 +406,58 @@ export function Scan({
               const list = useBest
                 ? best
                 : hits.slice(0, 3).map((h) => ({ id: h.id, score: h.score }));
-              const fresh = await fetchCardsByIds(list.map((h) => h.id));
-              if (tokenRef.current !== token) return;
-              const byId = new Map(fresh.map((c) => [c.id, c]));
-              const pairs = list
-                .map((hit) => ({ hit, card: byId.get(hit.id) }))
-                .filter(
-                  (p): p is { hit: (typeof list)[number]; card: CardInfo } =>
-                    Boolean(p.card),
-                );
+              // Present immediately from index metadata (name + constructed
+              // image URL); enrich prices/details in the background.
+              const stubFor = (id: string): CardInfo => {
+                const row = readyNow.index.byId.get(id);
+                const name = row !== undefined ? readyNow.index.names[row] : id;
+                const dash = id.indexOf("-");
+                const setId = dash > 0 ? id.slice(0, dash) : "";
+                const number = dash > 0 ? id.slice(dash + 1) : "";
+                return {
+                  id,
+                  name,
+                  number,
+                  setId,
+                  setName: "",
+                  imageSmall: `https://images.pokemontcg.io/${setId}/${number}.png`,
+                  imageLarge: `https://images.pokemontcg.io/${setId}/${number}_hires.png`,
+                  price: {},
+                };
+              };
+              const pairs = list.map((hit) => ({
+                hit,
+                card: stubFor(hit.id),
+              }));
+              void fetchCardsByIds(list.map((h) => h.id))
+                .then((fresh) => {
+                  if (tokenRef.current !== token || fresh.length === 0) return;
+                  const byId = new Map(fresh.map((c) => [c.id, c]));
+                  setCandidates((prev) =>
+                    prev[0] && list.some((h) => h.id === prev[0].card.id)
+                      ? list
+                          .map((hit) => ({
+                            card: byId.get(hit.id) ?? stubFor(hit.id),
+                            score: hit.score,
+                            reason: `artwork ${hit.score.toFixed(2)}`,
+                          }))
+                          .filter((c) => c.card)
+                      : prev,
+                  );
+                  const topFresh = byId.get(list[0].id);
+                  if (topFresh) {
+                    setGuess((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            name: topFresh.name,
+                            number: topFresh.number,
+                          }
+                        : prev,
+                    );
+                  }
+                })
+                .catch(() => undefined);
               if (pairs.length > 0) {
                 setPreview(canvas.toDataURL("image/jpeg", 0.86));
                 setGuess({
