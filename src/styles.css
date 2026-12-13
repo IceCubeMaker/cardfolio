@@ -816,35 +816,40 @@ a {
   background: #000;
 }
 
-.guide {
+/* Live outline of the card the locator found (Scan.tsx drawOutline). */
+.card-outline {
   position: absolute;
-  width: min(42%, 280px);
-  aspect-ratio: 63 / 88;
-  border: 1.5px dashed rgba(244, 241, 234, 0.55);
-  border-radius: 12px;
-  box-shadow: 0 0 0 9999px rgba(6, 6, 8, 0.46);
-  display: grid;
-  place-items: start center;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
-  transition: border-color 160ms var(--ease);
+  z-index: 2;
+  overflow: visible;
 }
 
-.guide.scanning {
-  border-color: var(--accent);
-  animation: guidePulse 1.1s var(--ease) infinite;
+.card-outline polygon {
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 60%, transparent));
+  opacity: 0;
+  transition:
+    opacity 160ms var(--ease),
+    stroke-width 160ms var(--ease);
 }
 
-@keyframes guidePulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 9999px rgba(6, 6, 8, 0.46),
-      0 0 0 0 rgba(255, 75, 43, 0.35);
-  }
-  50% {
-    box-shadow:
-      0 0 0 9999px rgba(6, 6, 8, 0.46),
-      0 0 0 10px rgba(255, 75, 43, 0);
+.card-outline polygon.on {
+  opacity: 1;
+}
+
+.card-outline polygon.reading {
+  stroke-width: 3.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-outline polygon {
+    transition: none;
   }
 }
 
@@ -884,42 +889,6 @@ a {
 .live-chip.ok > svg {
   color: var(--ok);
   flex: none;
-}
-
-.guide-tip {
-  margin-top: 10px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(9, 9, 11, 0.6);
-  backdrop-filter: blur(4px);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: rgba(244, 241, 234, 0.8);
-  white-space: nowrap;
-}
-
-.guide::after {
-  content: "";
-  position: absolute;
-  left: 8%;
-  right: 8%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  opacity: 0.55;
-  animation: scanline 3.2s var(--ease) infinite;
-}
-
-@keyframes scanline {
-  0%,
-  100% {
-    top: 12%;
-    opacity: 0.15;
-  }
-  50% {
-    top: 84%;
-    opacity: 0.6;
-  }
 }
 
 .stage-overlay {
@@ -1788,10 +1757,6 @@ select:focus {
   .viewport {
     aspect-ratio: 3 / 4;
     max-height: 54vh;
-  }
-
-  .guide {
-    width: min(56%, 240px);
   }
 
   .grid {
