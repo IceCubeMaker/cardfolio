@@ -38,7 +38,7 @@ async function ensureSession(modelUrl: string): Promise<Session> {
           ort.InferenceSession.create(modelUrl, {
             executionProviders: ["webgpu"],
           }),
-          6000,
+          3000,
           "webgpu session timeout",
         );
       } catch {
