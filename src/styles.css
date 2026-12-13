@@ -829,6 +829,43 @@ a {
   transition: border-color 160ms var(--ease);
 }
 
+/* Live outline of the card the locator found (Scan.tsx drawOutline). */
+.card-outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+  overflow: visible;
+}
+
+.card-outline polygon {
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 60%, transparent));
+  opacity: 0;
+  transition:
+    opacity 160ms var(--ease),
+    stroke-width 160ms var(--ease);
+}
+
+.card-outline polygon.on {
+  opacity: 1;
+}
+
+.card-outline polygon.reading {
+  stroke-width: 3.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-outline polygon {
+    transition: none;
+  }
+}
+
 .guide.scanning {
   border-color: var(--accent);
   animation: guidePulse 1.1s var(--ease) infinite;

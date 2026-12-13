@@ -379,6 +379,18 @@ export function Scan({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const guideRef = useRef<HTMLDivElement>(null);
+  // Live outline of the card the locator sees, drawn over the video.
+  const outlineRef = useRef<SVGPolygonElement>(null);
+  /** Maps guide-crop canvas pixels back to CSS pixels over the video. */
+  const cropMapRef = useRef<{
+    x: number;
+    y: number;
+    k: number;
+    scale: number;
+    left: number;
+    top: number;
+  } | null>(null);
+  const outlineMissRef = useRef(0);
   const streamRef = useRef<MediaStream | null>(null);
 
   const [phase, setPhase] = useState<Phase>("starting");
@@ -678,6 +690,14 @@ export function Scan({
     try {
       const cropped = cropToCanvas(video, wide, 1000);
       rawCropRef.current = cropped;
+      cropMapRef.current = {
+        x: wide.x,
+        y: wide.y,
+        k: cropped.width / Math.max(1, Math.round(wide.width)),
+        scale,
+        left: video.offsetLeft + offsetX,
+        top: video.offsetTop + offsetY,
+      };
       return cropped;
     } catch {
       return null;
@@ -2127,6 +2147,42 @@ export function Scan({
       }));
     }, 2000);
 
+    /**
+     * Outlines the card the locator finds in this frame (same finder the
+     * matcher uses), so it's visible what is being read. Drawn by setting
+     * the SVG attribute directly — no React render per frame. A couple of
+     * missed frames keep the last outline to avoid flicker.
+     */
+    const drawOutline = (canvas: HTMLCanvasElement) => {
+      const poly = outlineRef.current;
+      const map = cropMapRef.current;
+      if (!poly || !map) return;
+      let quad: ReturnType<typeof locateCard> = null;
+      try {
+        quad = locateCard(canvas, { minArea: 0.12 });
+      } catch {
+        quad = null;
+      }
+      if (!quad || quad.score < 0.55) {
+        outlineMissRef.current += 1;
+        if (outlineMissRef.current >= 3) poly.classList.remove("on");
+        return;
+      }
+      outlineMissRef.current = 0;
+      const pts = quad.points
+        .map((p) => {
+          const vx = map.x + p.x / map.k;
+          const vy = map.y + p.y / map.k;
+          return `${(map.left + vx * map.scale).toFixed(1)},${(
+            map.top +
+            vy * map.scale
+          ).toFixed(1)}`;
+        })
+        .join(" ");
+      poly.setAttribute("points", pts);
+      poly.classList.add("on");
+    };
+
     const tick = async () => {
       if (cancelled) return;
       tickCountRef.current += 1;
@@ -2136,6 +2192,7 @@ export function Scan({
       }
       const canvas = grabGuideCanvas();
       if (canvas) {
+        drawOutline(canvas);
         const sig = frameSignature(canvas);
         lastSigRef.current = sig;
         if (visionEnabled() && !peekReadyEmbeddings()) {
@@ -2406,6 +2463,15 @@ export function Scan({
       <div className="stage">
         <div className="viewport">
           <video ref={videoRef} className="video" muted playsInline autoPlay />
+
+          {!preview && phase !== "error" ? (
+            <svg className="card-outline" aria-hidden>
+              <polygon
+                ref={outlineRef}
+                className={scanning ? "reading" : undefined}
+              />
+            </svg>
+          ) : null}
 
           {!preview && phase !== "error" ? (
             <div
