@@ -171,7 +171,11 @@ export function Scan({
     presentable: false,
   });
   const [stageNote, setStageNote] = useState("");
-  const [diag, setDiag] = useState<{ model: string; last: string; tick: number }>({
+  const [diag, setDiag] = useState<{
+    model: string;
+    last: string;
+    tick: number;
+  }>({
     model: "—",
     last: "—",
     tick: 0,
@@ -199,8 +203,7 @@ export function Scan({
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
   const modelChipShownRef = useRef(false);
-  const embedBudgetRef = useRef(2500);
-  const embedSlowRef = useRef(false);
+  const embedBudgetRef = useRef(6000);
   const parallelOkRef = useRef(true);
   const attemptStartedRef = useRef(0);
   const attemptsRef = useRef(0);
@@ -379,7 +382,17 @@ export function Scan({
       // (attempts then never complete). Embed first (fast exit when it
       // presents), OCR only when needed.
 
-      // Embedding pass first: track each candidate's BEST cosine across
+      // Start OCR immediately: it runs in its own worker, in parallel
+      // with the embedding pass below (also a worker, off the main
+      // thread). Wall-clock per attempt is whichever finishes first.
+      const ocrPromise = observeCanvas(
+        canvas,
+        () => undefined,
+        setsRef.current,
+      );
+      void ocrPromise.catch(() => undefined);
+
+      // Embedding pass: track each candidate's BEST cosine across
       // recent frames — semi-OK pictures add up instead of waiting for
       // one perfect shot. Present the top-3 as soon as the accumulated
       // best is confident and agrees with the current frame.
@@ -387,10 +400,7 @@ export function Scan({
       let embedDiag = "embed —";
       const readyNow = peekReadyEmbeddings();
       const hasVision = readyNow !== null;
-      if (readyNow && embedSlowRef.current) {
-        embedDiag = "embed skipped (slow device)";
-      }
-      if (readyNow && !embedSlowRef.current) {
+      if (readyNow) {
         try {
           const sigNow = frameSignature(canvas);
           const cachedEmbed = lastEmbedRef.current;
@@ -409,13 +419,11 @@ export function Scan({
             const embedMs = performance.now() - embedStart;
             if (!photoVec) {
               embedDiag = "embed timeout";
-              embedSlowRef.current = true;
             } else {
               embedBudgetRef.current = Math.min(
-                4000,
-                Math.max(1200, embedMs * 1.6),
+                9000,
+                Math.max(2500, embedMs * 1.5),
               );
-              if (embedMs > 2000) embedSlowRef.current = true;
             }
             if (!photoVec || tokenRef.current !== token) {
               if (tokenRef.current !== token) return;
@@ -585,10 +593,7 @@ export function Scan({
       let parsed: ScanGuess;
       let observation: Observation;
       try {
-        const settled = await withTimeout(
-          observeCanvas(canvas, () => undefined, setsRef.current),
-          6000,
-        );
+        const settled = await withTimeout(ocrPromise, 8000);
         parsed = settled.guess;
         observation =
           quality < 1
