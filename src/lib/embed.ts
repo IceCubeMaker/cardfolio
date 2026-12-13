@@ -175,7 +175,26 @@ async function loadIndex(): Promise<EmbeddingIndex> {
     throw new Error("Embedding index malformed");
   }
   const raw = new Uint16Array(buffer, 8);
-  const data = decodeHalfArray(raw);
+  const data = new Float32Array(raw.length);
+  // Chunked decode: 11M conversions on the main thread would freeze the
+  // scan page for seconds at startup. Yield between chunks.
+  for (let base = 0; base < raw.length; base += 1_000_000) {
+    const end = Math.min(raw.length, base + 1_000_000);
+    for (let i = base; i < end; i++) {
+      const h = raw[i];
+      const sign = (h >> 15) & 1;
+      const exp = (h >> 10) & 0x1f;
+      const frac = h & 0x3ff;
+      let value: number;
+      if (exp === 0) value = (frac / 1024) * 2 ** -14;
+      else if (exp === 31) value = frac === 0 ? Infinity : NaN;
+      else value = (1 + frac / 1024) * 2 ** (exp - 15);
+      data[i] = sign ? -value : value;
+    }
+    if (end < raw.length) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
   const byId = new Map<string, number>();
   meta.ids.forEach((id, i) => byId.set(id, i));
 

@@ -112,7 +112,7 @@ async function straighten(canvas: HTMLCanvasElement): Promise<HTMLCanvasElement>
   try {
     const quad = locateCard(canvas, { minArea: 0.25 });
     if (quad && quad.score >= 0.55 && quadSkew(quad) >= 0.03) {
-      const warped = await warpQuad(canvas, quad, 630, 880);
+      const warped = await warpQuad(canvas, quad, 504, 704);
       if (warped) return warped;
     }
   } catch {
@@ -198,6 +198,7 @@ export function Scan({
   const parallelOkRef = useRef(true);
   const attemptStartedRef = useRef(0);
   const attemptsRef = useRef(0);
+  const failStreakRef = useRef(0);
   const emptyFramesRef = useRef(0);
 
   useEffect(() => {
@@ -257,7 +258,15 @@ export function Scan({
     }
 
     void start();
+    const onWindowError = (e: ErrorEvent) => {
+      setDiag((prev) => ({
+        ...prev,
+        last: `error: ${String(e.message).slice(0, 60)}`,
+      }));
+    };
+    window.addEventListener("error", onWindowError);
     return () => {
+      window.removeEventListener("error", onWindowError);
       cancelled = true;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -579,14 +588,20 @@ export function Scan({
             (a, b) => b.score - a.score,
           )[0]?.score;
           if (bestCosTop != null) {
-            setConfidence((prev) =>
-              prev && prev.pct > 0 ? prev : confidenceReport(null, bestCosTop),
-            );
+            setConfidence((prev) => {
+              const next = confidenceReport(null, bestCosTop);
+              return prev && prev.pct > 0
+                ? prev
+                : prev?.pct === next.pct && prev?.topName === next.topName
+                  ? prev
+                  : next;
+            });
           }
         }
         return;
       }
       attemptsRef.current += 1;
+      failStreakRef.current += 1;
       if (!parsed.name && rawCropRef.current && rawCropRef.current !== canvas) {
         try {
           const alt = await withTimeout(
@@ -1082,7 +1097,8 @@ export function Scan({
         const sharp = frameSharpness(canvas);
         const now = Date.now();
         const sinceLast = now - lastAttemptRef.current;
-        if (sharp >= BLUR_FLOOR && sinceLast >= 700 && !busyRef.current) {
+        const minGap = failStreakRef.current >= 3 ? 2500 : 700;
+        if (sharp >= BLUR_FLOOR && sinceLast >= minGap && !busyRef.current) {
           const quality = Math.max(0.35, Math.min(1, sharp / 0.1));
           lastAttemptRef.current = now;
           lastAttemptSigRef.current = sig;
@@ -1114,7 +1130,14 @@ export function Scan({
           }
         }
       }
-      timer = window.setTimeout(() => void tick(), 300);
+      timer = window.setTimeout(() => {
+        void tick().catch((err) => {
+          setDiag((prev) => ({
+            ...prev,
+            last: `tick error: ${String(err).slice(0, 60)}`,
+          }));
+        });
+      }, 300);
     };
 
     timer = window.setTimeout(() => void tick(), 600);
@@ -1216,6 +1239,7 @@ export function Scan({
     bestCosRef.current.clear();
     attemptSeqRef.current = 0;
     attemptsRef.current = 0;
+    failStreakRef.current = 0;
     parallelOkRef.current = true;
     poolRef.current = null;
     poolNameRef.current = "";
