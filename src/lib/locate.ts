@@ -254,6 +254,24 @@ export function locateCard(
       return null;
     }
 
+    // A silhouette that runs along the frame edges is usually the hand /
+    // arm holding the card, not the card itself — warping that produces
+    // rotated garbage. Let the raw crop handle those frames.
+    {
+      let regionRows = 0;
+      let sideTouchRows = 0;
+      for (let y = 0; y < h; y++) {
+        if (rowMin[y] < 0) continue;
+        regionRows++;
+        if (rowMin[y] === 0 || rowMax[y] === w - 1) sideTouchRows++;
+      }
+      const touchesTopBottom = rowMin[0] >= 0 || rowMin[h - 1] >= 0;
+      if (touchesTopBottom || sideTouchRows > regionRows * 0.6) {
+        opts.onReject?.("border", { sideTouchRows, regionRows });
+        return null;
+      }
+    }
+
     // Corners by sum/difference extremes over the region's row extents:
     // TL minimises x+y, BR maximises x+y, TR maximises x-y, BL minimises x-y.
     // Row extents (not raw pixels) keep single-pixel spikes from winning.
