@@ -160,7 +160,11 @@ export function Scan({
     info?: string;
   } | null>(null);
   const [torchOn, setTorchOn] = useState(false);
-  const [confidence, setConfidence] = useState<ConfidenceReport | null>(null);
+  const [confidence, setConfidence] = useState<ConfidenceReport | null>({
+    pct: 0,
+    alive: 0,
+    presentable: false,
+  });
   const [stageNote, setStageNote] = useState("");
 
   const busyRef = useRef(false);
@@ -458,6 +462,16 @@ export function Scan({
         parallelOkRef.current = false;
         void resetOcrWorker();
         setStageNote("Text reader timed out — retrying…");
+        {
+          const bestCosTop = [...bestCosRef.current.values()].sort(
+            (a, b) => b.score - a.score,
+          )[0]?.score;
+          if (bestCosTop != null) {
+            setConfidence((prev) =>
+              prev && prev.pct > 0 ? prev : confidenceReport(null, bestCosTop),
+            );
+          }
+        }
         return;
       }
       attemptsRef.current += 1;
@@ -907,6 +921,18 @@ export function Scan({
         } else {
           modelChipShownRef.current = false;
         }
+        // Keep the confidence bar fed from artwork matches even while
+        // OCR attempts are still in flight or failing.
+        if (peekReadyEmbeddings() && bestCosRef.current.size > 0) {
+          const bestCosTop = [...bestCosRef.current.values()].sort(
+            (a, b) => b.score - a.score,
+          )[0]?.score;
+          if (bestCosTop != null) {
+            setConfidence((prev) =>
+              prev && prev.pct > 0 ? prev : confidenceReport(null, bestCosTop),
+            );
+          }
+        }
         const sharp = frameSharpness(canvas);
         const now = Date.now();
         const sinceLast = now - lastAttemptRef.current;
@@ -1171,10 +1197,10 @@ export function Scan({
             <p className="scan-progress-sub">
               {stageNote ||
                 (confidence.alive > 1
-                ? `${confidence.alive} possibilities left — keep holding it up`
-                : confidence.alive === 1
-                  ? "1 match left"
-                  : "Gathering evidence from each frame…")}
+                  ? `${confidence.alive} possibilities left — keep holding it up`
+                  : confidence.alive === 1
+                    ? "1 match left"
+                    : "Gathering evidence from each frame…")}
             </p>
           </div>
         ) : null}
