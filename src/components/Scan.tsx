@@ -31,6 +31,7 @@ import {
 import {
   calibrateCosine,
   candidateCosines,
+  type EmbeddingHit,
   embedCanvas,
   embeddingLoadState,
   peekReadyEmbeddings,
@@ -50,6 +51,7 @@ import {
   cropToCanvas,
   BLUR_FLOOR,
   frameSharpness,
+  meanAbsDiff,
   frameSignature,
   imageToCanvas,
   observeCanvas,
@@ -106,11 +108,11 @@ function errorText(err: unknown): string {
  * Finds the card in a capture and warps it upright; falls back to the
  * untouched crop when no card-like quadrilateral is confident.
  */
-function straighten(canvas: HTMLCanvasElement): HTMLCanvasElement {
+async function straighten(canvas: HTMLCanvasElement): Promise<HTMLCanvasElement> {
   try {
     const quad = locateCard(canvas, { minArea: 0.25 });
     if (quad && quad.score >= 0.55 && quadSkew(quad) >= 0.03) {
-      const warped = warpQuad(canvas, quad, 630, 880);
+      const warped = await warpQuad(canvas, quad, 630, 880);
       if (warped) return warped;
     }
   } catch {
@@ -185,6 +187,11 @@ export function Scan({
   const setsRef = useRef<SetLite[]>([]);
   const visualCacheRef = useRef(new Map<string, VisualFeatures>());
   const rawCropRef = useRef<HTMLCanvasElement | null>(null);
+  const lastEmbedRef = useRef<{
+    sig: Float32Array;
+    vec: Float32Array;
+    hits: EmbeddingHit[];
+  } | null>(null);
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
   const modelChipShownRef = useRef(false);
@@ -333,7 +340,7 @@ export function Scan({
     try {
       const cropped = cropToCanvas(video, wide, 1000);
       rawCropRef.current = cropped;
-      return straighten(cropped);
+      return cropped;
     } catch {
       return null;
     }
@@ -367,13 +374,32 @@ export function Scan({
       const hasVision = readyNow !== null;
       if (readyNow) {
         try {
-          photoVec = await withTimeout(
-            embedCanvas(canvas, readyNow.session),
-            3000,
-          ).catch(() => null);
+          const sigNow = frameSignature(canvas);
+          const cachedEmbed = lastEmbedRef.current;
+          let hits: EmbeddingHit[];
+          if (
+            cachedEmbed &&
+            meanAbsDiff(cachedEmbed.sig, sigNow) < 2.5
+          ) {
+            // Frame barely changed: reuse the last embedding + search
+            // instead of paying both again on the main thread.
+            photoVec = cachedEmbed.vec;
+            hits = cachedEmbed.hits;
+          } else {
+            photoVec = await withTimeout(
+              embedCanvas(canvas, readyNow.session),
+              3000,
+            ).catch(() => null);
+            if (!photoVec || tokenRef.current !== token) {
+              if (tokenRef.current !== token) return;
+              hits = [];
+            } else {
+              hits = await searchIndex(photoVec, readyNow.index, 10);
+              lastEmbedRef.current = { sig: sigNow, vec: photoVec, hits };
+            }
+          }
           if (photoVec && tokenRef.current === token) {
             const seq = (attemptSeqRef.current += 1);
-            const hits = searchIndex(photoVec, readyNow.index, 10);
             embedDiag = `embed ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`;
             for (const hit of hits) {
               const prev = bestCosRef.current.get(hit.id);
@@ -400,7 +426,7 @@ export function Scan({
                 3000,
               ).catch(() => null);
               if (rawVec && tokenRef.current === token) {
-                const rawHits = searchIndex(rawVec, readyNow.index, 10);
+                const rawHits = await searchIndex(rawVec, readyNow.index, 10);
                 if ((rawHits[0]?.score ?? 0) > (hits[0]?.score ?? 0) + 0.03) {
                   photoVec = rawVec;
                   canvas = rawCrop;
@@ -591,7 +617,7 @@ export function Scan({
           if (ready) {
             photoVec ??= await embedCanvas(canvas, ready.session);
             if (photoVec && tokenRef.current === token) {
-              const hits = searchIndex(photoVec, ready.index, 1);
+              const hits = await searchIndex(photoVec, ready.index, 1);
               if (hits[0] && hits[0].score >= 0.75) {
                 workingObs = { ...workingObs, name: hits[0].name };
               }
@@ -633,7 +659,7 @@ export function Scan({
           if (ready) {
             photoVec ??= await embedCanvas(canvas, ready.session);
             if (photoVec && tokenRef.current === token) {
-              const hits = searchIndex(photoVec, ready.index, 1);
+              const hits = await searchIndex(photoVec, ready.index, 1);
               const hit = hits[0];
               if (
                 hit &&
@@ -942,7 +968,7 @@ export function Scan({
             if (ready) {
               const vec = await embedCanvas(canvas, ready.session);
               if (vec && tokenRef.current === token) {
-                const hits = searchIndex(vec, ready.index, 3);
+                const hits = await searchIndex(vec, ready.index, 3);
                 const hit = hits[0];
                 if (hit && hit.score >= 0.75) {
                   const fresh = await fetchCardsByIds([hit.id]);
@@ -1067,7 +1093,7 @@ export function Scan({
             prev && prev.info?.startsWith("Hold steady") ? null : prev,
           );
           try {
-            await performScan(canvas, false, quality);
+            await performScan(await straighten(canvas), false, quality);
           } catch {
             /* a failed attempt just retries on the next tick */
           }
@@ -1154,7 +1180,7 @@ export function Scan({
         } else {
           canvas = imageToCanvas(bitmap);
         }
-        await performScan(straighten(canvas), true);
+        await performScan(await straighten(canvas), true);
       } catch (err) {
         setError(errorText(err));
         setPhase("error");

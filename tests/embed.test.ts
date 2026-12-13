@@ -44,8 +44,8 @@ describe("calibrateCosine", () => {
 describe("index search", () => {
   const index = makeIndex([unitVector(0), unitVector(1), unitVector(2)]);
 
-  it("finds the matching row first", () => {
-    const hits = searchIndex(unitVector(1), index, 3);
+  it("finds the matching row first", async () => {
+    const hits = await searchIndex(unitVector(1), index, 3);
     expect(hits[0].id).toBe("card-1");
     expect(hits[0].score).toBeCloseTo(1);
     expect(hits[1].score).toBeCloseTo(0);
@@ -62,11 +62,11 @@ describe("index search", () => {
     expect(scores.has("nope")).toBe(false);
   });
 
-  it("handles near-duplicates with partial overlap", () => {
+  it("handles near-duplicates with partial overlap", async () => {
     const query = unitVector(0, 0.8);
     query[1] = 0.6;
     const index2 = makeIndex([unitVector(0), unitVector(1)]);
-    const hits = searchIndex(query, index2, 2);
+    const hits = await searchIndex(query, index2, 2);
     expect(hits[0].id).toBe("card-0");
     expect(hits[0].score).toBeCloseTo(0.8, 2);
   });

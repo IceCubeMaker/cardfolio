@@ -358,14 +358,18 @@ export async function embedCanvas(
 }
 
 /** Cosine similarity of the query against every indexed card, best first. */
-export function searchIndex(
+export async function searchIndex(
   query: Float32Array,
   index: EmbeddingIndex,
   topK = 5,
-): EmbeddingHit[] {
+): Promise<EmbeddingHit[]> {
   const scores = new Float32Array(index.ids.length);
   for (let row = 0; row < index.ids.length; row++) {
     scores[row] = cosineWithRow(query, index, row);
+    // Yield every 4096 rows (~2M multiply-adds) to keep taps responsive.
+    if (row > 0 && row % 4096 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
   }
   const order = Array.from({ length: scores.length }, (_, i) => i).sort(
     (a, b) => scores[b] - scores[a],

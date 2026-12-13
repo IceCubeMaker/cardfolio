@@ -443,12 +443,12 @@ export function invert3(m: number[]): number[] | null {
  * inverse-mapping every output pixel through the homography (bilinear).
  * Returns null on degenerate geometry.
  */
-export function warpQuad(
+export async function warpQuad(
   source: CanvasImageSource & { width: number; height: number },
   quad: Quad,
   outWidth = 630,
   outHeight = 880,
-): HTMLCanvasElement | null {
+): Promise<HTMLCanvasElement | null> {
   try {
     const sw = source.width;
     const sh = source.height;
@@ -480,6 +480,10 @@ export function warpQuad(
     // captured frame, so this loop is hot.
     const [h0, h1, h2, h3, h4, h5, h6, h7] = fwd;
     for (let y = 0; y < outHeight; y++) {
+      // Yield periodically so touch input stays responsive during warps.
+      if (y > 0 && y % 88 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
       for (let x = 0; x < outWidth; x++) {
         const wgt = h6 * x + h7 * y + 1;
         const sx = (h0 * x + h1 * y + h2) / wgt;
