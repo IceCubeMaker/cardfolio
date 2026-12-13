@@ -33,21 +33,21 @@ export interface EmbeddingHit {
   score: number;
 }
 
-export type EmbeddingSession = {
-  run: (
-    feeds: Record<string, unknown>,
-  ) => Promise<Record<string, { data: ArrayLike<number> }>>;
-};
-
 export interface ReadyEmbeddings {
-  session: EmbeddingSession;
   index: EmbeddingIndex;
 }
 
 const DIM = 512;
-const WASM_PATHS = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
-let sessionPromise: Promise<EmbeddingSession> | null = null;
+let worker: Worker | null = null;
+let workerReadyFlag = false;
+let workerInitPromise: Promise<void> | null = null;
+let initSettle: {
+  resolve: () => void;
+  reject: (e: Error) => void;
+} | null = null;
+const pendingEmbeds = new Map<number, (v: Float32Array | null) => void>();
+let embedSeq = 0;
 let indexPromise: Promise<EmbeddingIndex> | null = null;
 let cachedReady: ReadyEmbeddings | null = null;
 
@@ -74,44 +74,81 @@ export function embeddingLoadState(): {
   return { state: loadState, error: loadError };
 }
 
-function raceTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(label)), ms),
-    ),
-  ]);
+function failPendingEmbeds(): void {
+  for (const resolve of pendingEmbeds.values()) resolve(null);
+  pendingEmbeds.clear();
 }
 
-async function loadSession(): Promise<EmbeddingSession> {
-  const ort = await import("onnxruntime-web");
-  ort.env.wasm.wasmPaths = WASM_PATHS;
-  if (typeof crossOriginIsolated !== "undefined") {
-    ort.env.wasm.numThreads = crossOriginIsolated ? 4 : 1;
+/**
+ * Inference runs in a dedicated worker: a main-thread WASM run blocks
+ * touch/paint for seconds on phones and cannot be interrupted by JS
+ * timeouts. The worker owns the ONNX session; the main thread only
+ * sends pixels and receives vectors.
+ */
+function ensureWorker(): Promise<void> {
+  if (workerReadyFlag) return Promise.resolve();
+  if (!workerInitPromise) {
+    workerInitPromise = (async () => {
+      const w = new Worker(new URL("./embed.worker.ts", import.meta.url), {
+        type: "module",
+      });
+      worker = w;
+      w.addEventListener("message", (e: MessageEvent) => {
+        const m = e.data as {
+          type?: string;
+          id?: number;
+          vec?: ArrayBuffer;
+          error?: string;
+          message?: string;
+        };
+        if (m.type === "ready") {
+          workerReadyFlag = true;
+          initSettle?.resolve();
+          initSettle = null;
+        } else if (m.type === "error") {
+          initSettle?.reject(new Error(m.message ?? "worker init failed"));
+          initSettle = null;
+        } else if (m.type === "embed") {
+          const resolve = pendingEmbeds.get(m.id ?? -1);
+          if (resolve) {
+            pendingEmbeds.delete(m.id as number);
+            resolve(m.error ? null : new Float32Array(m.vec as ArrayBuffer));
+          }
+        }
+      });
+      w.addEventListener("error", (e: ErrorEvent) => {
+        workerReadyFlag = false;
+        worker = null;
+        workerInitPromise = null;
+        failPendingEmbeds();
+        initSettle?.reject(new Error(e.message || "embed worker error"));
+        initSettle = null;
+      });
+      await new Promise<void>((resolve, reject) => {
+        initSettle = { resolve, reject };
+        w.postMessage({
+          type: "init",
+          // Absolute: workers resolve relative URLs against their own script.
+          modelUrl: new URL(modelUrl(), window.location.href).href,
+        });
+        setTimeout(() => {
+          if (initSettle) {
+            initSettle.reject(new Error("worker init timeout"));
+            initSettle = null;
+          }
+        }, 45000);
+      });
+    })().catch((err) => {
+      workerInitPromise = null;
+      workerReadyFlag = false;
+      throw err;
+    });
   }
-  const url = modelUrl();
-  try {
-    // WebGPU session creation can HANG (never resolve/reject) on some
-    // Android Chrome builds — race it and fall back to WASM.
-    const session = await raceTimeout(
-      ort.InferenceSession.create(url, { executionProviders: ["webgpu"] }),
-      6000,
-      "webgpu session timeout",
-    );
-    return session as unknown as EmbeddingSession;
-  } catch {
-    const session = await raceTimeout(
-      ort.InferenceSession.create(url, { executionProviders: ["wasm"] }),
-      20000,
-      "wasm session timeout",
-    );
-    return session as unknown as EmbeddingSession;
-  }
+  return workerInitPromise;
 }
+
+const F32_CACHE = "cardfolio-embed-v2";
+const F32_KEY = "index-f32-v2";
 
 /** Decodes a float16 array to float32 (inlined bit math; 11M conversions at index load). */
 export function decodeHalfArray(raw: Uint16Array): Float32Array {
@@ -129,9 +166,6 @@ export function decodeHalfArray(raw: Uint16Array): Float32Array {
   }
   return out;
 }
-
-const F32_CACHE = "cardfolio-embed-v2";
-const F32_KEY = "index-f32-v2";
 
 async function loadIndex(): Promise<EmbeddingIndex> {
   const metaResponse = await fetch(metaUrl());
@@ -247,25 +281,19 @@ export function prewarmEmbeddings(): void {
   if (!visionEnabled()) return;
   if (loadState === "idle" || loadState === "failed") loadState = "loading";
   document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
-  if (!sessionPromise) {
-    sessionPromise = loadSession().catch((err) => {
-      sessionPromise = null;
-      throw err;
-    });
-  }
   if (!indexPromise) {
     indexPromise = loadIndex().catch((err) => {
       indexPromise = null;
       throw err;
     });
   }
-  void sessionPromise.catch(() => undefined);
+  void ensureWorker().catch(() => undefined);
   void indexPromise.catch(() => undefined);
-  void Promise.all([sessionPromise, indexPromise])
-    .then(async ([session, index]) => {
+  void Promise.all([ensureWorker(), indexPromise])
+    .then(async ([, index]) => {
       loadState = "ready";
       loadError = "";
-      cachedReady = { session, index };
+      cachedReady = { index };
       document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
       // Warmup inference now, during camera start, so the first real
       // embed doesn't pay session/JIT startup inside a scan attempt.
@@ -273,7 +301,7 @@ export function prewarmEmbeddings(): void {
         const blank = document.createElement("canvas");
         blank.width = 8;
         blank.height = 8;
-        await embedCanvas(blank, session);
+        await embedCanvas(blank);
       } catch {
         /* best-effort */
       }
@@ -297,12 +325,9 @@ export async function readyEmbeddings(
   prewarmEmbeddings();
   try {
     return await Promise.race([
-      Promise.all([sessionPromise!, indexPromise!]).then(
-        ([session, index]) => ({
-          session,
-          index,
-        }),
-      ),
+      Promise.all([ensureWorker(), indexPromise!]).then(([, index]) => ({
+        index,
+      })),
       new Promise<null>((resolve) =>
         window.setTimeout(() => resolve(null), timeoutMs),
       ),
@@ -328,10 +353,9 @@ function cosineWithRow(
 /** Embeds a card crop exactly as the index was built: squash to 256x256, /255. */
 export async function embedCanvas(
   canvas: HTMLCanvasElement,
-  session: EmbeddingSession,
 ): Promise<Float32Array | null> {
+  if (!workerReadyFlag || !worker) return null;
   try {
-    const ort = await import("onnxruntime-web");
     const small = document.createElement("canvas");
     small.width = 256;
     small.height = 256;
@@ -358,19 +382,12 @@ export async function embedCanvas(
       input[256 * 256 + i] = data[i * 4 + 1] / 255;
       input[2 * 256 * 256 + i] = data[i * 4 + 2] / 255;
     }
-    const tensor = new ort.Tensor("float32", input, [1, 3, 256, 256]);
-    const outputs = await session.run({ pixel_values: tensor });
-    const raw = outputs["image_embeds"]?.data;
-    if (!raw || raw.length < DIM) return null;
-    const vector = new Float32Array(DIM);
-    let norm = 0;
-    for (let i = 0; i < DIM; i++) {
-      vector[i] = raw[i];
-      norm += raw[i] * raw[i];
-    }
-    norm = Math.sqrt(norm) || 1;
-    for (let i = 0; i < DIM; i++) vector[i] /= norm;
-    return vector;
+    const id = ++embedSeq;
+    const buffer = input.buffer;
+    return await new Promise<Float32Array | null>((resolve) => {
+      pendingEmbeds.set(id, resolve);
+      worker?.postMessage({ type: "embed", id, data: buffer }, [buffer]);
+    });
   } catch {
     return null;
   }

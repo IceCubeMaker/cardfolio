@@ -403,7 +403,7 @@ export function Scan({
           } else {
             const embedStart = performance.now();
             photoVec = await withTimeout(
-              embedCanvas(canvas, readyNow.session),
+              embedCanvas(canvas),
               embedBudgetRef.current,
             ).catch(() => null);
             const embedMs = performance.now() - embedStart;
@@ -445,7 +445,7 @@ export function Scan({
             const rawCrop = rawCropRef.current;
             if (rawCrop && rawCrop !== canvas && (hits[0]?.score ?? 0) < 0.62) {
               const rawVec = await withTimeout(
-                embedCanvas(rawCrop, readyNow.session),
+                embedCanvas(rawCrop),
                 3000,
               ).catch(() => null);
               if (rawVec && tokenRef.current === token) {
@@ -647,7 +647,7 @@ export function Scan({
         try {
           const ready = peekReadyEmbeddings();
           if (ready) {
-            photoVec ??= await embedCanvas(canvas, ready.session);
+            photoVec ??= await embedCanvas(canvas);
             if (photoVec && tokenRef.current === token) {
               const hits = await searchIndex(photoVec, ready.index, 1);
               if (hits[0] && hits[0].score >= 0.75) {
@@ -689,7 +689,7 @@ export function Scan({
         try {
           const ready = peekReadyEmbeddings();
           if (ready) {
-            photoVec ??= await embedCanvas(canvas, ready.session);
+            photoVec ??= await embedCanvas(canvas);
             if (photoVec && tokenRef.current === token) {
               const hits = await searchIndex(photoVec, ready.index, 1);
               const hit = hits[0];
@@ -752,7 +752,7 @@ export function Scan({
             try {
               const ready = peekReadyEmbeddings();
               if (ready) {
-                photoVec ??= await embedCanvas(canvas, ready.session);
+                photoVec ??= await embedCanvas(canvas);
                 if (photoVec) {
                   const cos = candidateCosines(
                     photoVec,
@@ -944,7 +944,7 @@ export function Scan({
           try {
             const ready = peekReadyEmbeddings();
             if (ready && found.length > 1) {
-              const vec = await embedCanvas(canvas, ready.session);
+              const vec = await embedCanvas(canvas);
               if (vec) {
                 const cos = candidateCosines(
                   vec,
@@ -998,7 +998,7 @@ export function Scan({
           try {
             const ready = peekReadyEmbeddings();
             if (ready) {
-              const vec = await embedCanvas(canvas, ready.session);
+              const vec = await embedCanvas(canvas);
               if (vec && tokenRef.current === token) {
                 const hits = await searchIndex(vec, ready.index, 3);
                 const hit = hits[0];
