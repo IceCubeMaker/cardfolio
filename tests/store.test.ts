@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardInfo } from "../src/types";
+import { effectiveFinish } from "../src/lib/format";
 import {
   addCard,
   applyCardData,
@@ -38,6 +39,59 @@ describe("collection store", () => {
     const { items } = getSnapshot();
     expect(items).toHaveLength(1);
     expect(items[0].quantity).toBe(2);
+  });
+
+  it("leaves a new card on its ordinary print, not a reverse holo", () => {
+    const entry = addCard(
+      card("swsh1-1", {
+        rarity: "Common",
+        finishes: [
+          { id: "normal", label: "Normal", usd: 0.12 },
+          { id: "reverseHolofoil", label: "Reverse Holofoil", usd: 0.88 },
+        ],
+      }),
+    );
+    expect(entry.finish).toBeUndefined();
+    expect(effectiveFinish(entry)).toBe("normal");
+  });
+
+  it("re-points reverse-holo defaults saved by older builds", async () => {
+    const memory = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => void memory.set(key, value),
+      removeItem: (key: string) => void memory.delete(key),
+    });
+    memory.set(
+      "cardfolio.collection.v1",
+      JSON.stringify({
+        items: [
+          {
+            uid: "u1",
+            card: card("swsh1-1", {
+              rarity: "Common",
+              finishes: [
+                { id: "normal", label: "Normal", usd: 0.12 },
+                { id: "reverseHolofoil", label: "Reverse Holofoil", usd: 0.88 },
+              ],
+            }),
+            quantity: 1,
+            condition: "NM",
+            finish: "reverseHolofoil",
+            addedAt: "2026-01-01T00:00:00Z",
+            scanned: true,
+          },
+        ],
+        pricesUpdatedAt: null,
+      }),
+    );
+    vi.resetModules();
+    try {
+      const fresh = await import("../src/lib/store");
+      expect(fresh.getSnapshot().items[0].finish).toBe("normal");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps different conditions as separate entries", () => {

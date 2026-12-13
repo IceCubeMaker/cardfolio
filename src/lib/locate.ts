@@ -14,6 +14,8 @@
  *   4. perspective warp (homography, inverse-mapped per output pixel)
  */
 
+import { findCardRect } from "./rectfind";
+
 export interface Point {
   x: number;
   y: number;
@@ -190,19 +192,6 @@ function dist(a: Point, b: Point): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function bboxArea(p: Point[]): number {
-  let x0 = Infinity;
-  let x1 = -Infinity;
-  let y0 = Infinity;
-  let y1 = -Infinity;
-  for (const q of p) {
-    if (q.x < x0) x0 = q.x;
-    if (q.x > x1) x1 = q.x;
-    if (q.y < y0) y0 = q.y;
-    if (q.y > y1) y1 = q.y;
-  }
-  return (x1 - x0) * (y1 - y0);
-}
 
 /**
  * Finds the card in a canvas. Returns null when no card-like region is
@@ -239,6 +228,22 @@ export function locateCard(
         gray[i] = Math.min(255, gray[i] * gain);
       }
     }
+
+    // Straight-edge finder first: it survives the hand holding the card and
+    // textured backgrounds, which merge into the silhouette below.
+    const rect = findCardRect(gray, w, h);
+    if (rect && rect.score >= 0.6) {
+      const kx = sw / w;
+      const ky = sh / h;
+      return {
+        points: rect.points.map((p) => ({
+          x: Math.max(0, Math.min(sw, p.x * kx)),
+          y: Math.max(0, Math.min(sh, p.y * ky)),
+        })),
+        score: rect.score,
+      };
+    }
+    opts.onReject?.("rect", { score: rect?.score ?? 0 });
 
     const solid = fillHoles(dilate(edges(gray, w, h), w, h, 3), w, h);
     const region = largestRegion(solid, w, h);
@@ -341,7 +346,10 @@ export function locateCard(
       return null;
     }
 
-    const rect = polygonArea(points) / Math.max(1, bboxArea(points));
+    // NOTE: no axis-aligned-fill ("rectangularity") gate — a card rotated
+    // 30deg legitimately fills only ~55% of its bounding box, which is
+    // precisely the case the warp exists for. fillRatio + share above
+    // already guard the silhouette shape.
     const longSide = Math.max(
       dist(points[0], points[1]),
       dist(points[0], points[3]),
@@ -351,12 +359,12 @@ export function locateCard(
       dist(points[0], points[3]),
     );
     const ratio = longSide / Math.max(1, shortSide);
-    if (rect < 0.6 || ratio < 1.15) {
-      opts.onReject?.("shape", { rect, ratio });
+    if (ratio < 1.02) {
+      opts.onReject?.("shape", { ratio });
       return null;
     }
 
-    const score = Math.max(0, Math.min(1, rect));
+    const score = Math.max(0, Math.min(1, fillRatio));
     return { points, score };
   } catch {
     return null;

@@ -253,6 +253,34 @@ describe("extractFeatures", () => {
     expect(obs.attacks).toContain("Primal Turbo");
   });
 
+  it("does not read a set name out of attack, ability or Pokémon names", () => {
+    // Garchomp C LV.X: "Dragon Rush" must not become the set "Dragon" (ex3),
+    // which would veto every real Garchomp in the pool.
+    const withSets = [
+      ...sets,
+      { id: "ex3", name: "Dragon" },
+      { id: "pl4", name: "Arceus" },
+      { id: "ex14", name: "Crystal Guardians" },
+    ];
+    const obs = extractFeatures(
+      ocr({
+        text: "Garchomp C LV.X\nHealing Breath\nDragon Rush 80\nArceus\nCrystal Guardians shield your Pokémon",
+        height: 1200,
+        lines: [
+          line("Garchomp C LV.X", 100, 60),
+          line("Healing Breath", 520, 28),
+          line("Dragon Rush 80", 640, 28),
+          line("Arceus", 300, 40),
+          line("Crystal Guardians shield your Pokémon", 760, 20),
+        ],
+      }),
+      withSets,
+      "Garchomp",
+    );
+    expect(obs.setId).toBeUndefined();
+    expect(obs.setName).toBeUndefined();
+  });
+
   it("captures a partial collector number when the full one is cut off", () => {
     const obs = extractFeatures(
       ocr({

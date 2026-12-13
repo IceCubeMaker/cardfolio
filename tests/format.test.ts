@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { OwnedCard } from "../src/types";
 import {
   computeTotals,
+  itemValue,
   money,
   priceOf,
   pricesStale,
@@ -64,6 +65,30 @@ describe("computeTotals", () => {
     expect(totals.unpriced).toBe(2);
     expect(totals.cards).toBe(3);
     expect(totals.pricedShare).toBeCloseTo(1 / 3);
+  });
+
+  it("discounts each card by its condition", () => {
+    const totals = computeTotals([
+      owned({ uid: "a", name: "Charizard", eur: 100, usd: 120, condition: "LP" }),
+      owned({ uid: "b", name: "Pikachu", eur: 10, usd: 10, condition: "DMG", quantity: 2 }),
+    ]);
+    expect(totals.valueEur).toBeCloseTo(85 + 6);
+    expect(totals.valueUsd).toBeCloseTo(102 + 6);
+  });
+
+  it("values each card at its finish's price in both currencies", () => {
+    const card = {
+      finishes: [
+        { id: "normal", label: "Normal", usd: 2 },
+        { id: "reverseHolofoil", label: "Reverse Holo", usd: 9, eur: 7 },
+      ],
+    } as never;
+    const totals = computeTotals([
+      owned({ uid: "a", name: "Riolu", eur: 1, usd: 2, card, finish: "reverseHolofoil" }),
+    ]);
+    expect(totals.valueEur).toBe(7);
+    expect(totals.valueUsd).toBe(9);
+    expect(itemValue(owned({ uid: "a", name: "Riolu", eur: 1, usd: 2, card, finish: "reverseHolofoil", condition: "MP" }), "USD")).toBeCloseTo(6.3);
   });
 
   it("handles an empty collection", () => {

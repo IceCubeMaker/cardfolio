@@ -24,6 +24,8 @@ export interface Evidence {
   resistances: Record<string, number>;
   copyrightYears: Record<string, number>;
   levels: Record<string, number>;
+  /** Printed set size after the slash ("/182"), leading zeros dropped. */
+  totals: Record<string, number>;
 }
 
 export function emptyEvidence(): Evidence {
@@ -45,6 +47,7 @@ export function emptyEvidence(): Evidence {
     resistances: {},
     copyrightYears: {},
     levels: {},
+    totals: {},
   };
 }
 
@@ -73,6 +76,7 @@ export function addObservation(evidence: Evidence, obs: Observation): Evidence {
     resistances: { ...evidence.resistances },
     copyrightYears: { ...evidence.copyrightYears },
     levels: { ...evidence.levels },
+    totals: { ...(evidence.totals ?? {}) },
   };
 
   const w = obs.weight != null && obs.weight > 0 ? obs.weight : 1;
@@ -99,6 +103,8 @@ export function addObservation(evidence: Evidence, obs: Observation): Evidence {
   if (obs.copyrightYear)
     bump(next.copyrightYears, String(obs.copyrightYear), w);
   if (obs.level) bump(next.levels, String(obs.level), w);
+  if (obs.total && /^\d{1,3}$/.test(obs.total.trim()))
+    bump(next.totals, String(parseInt(obs.total.trim(), 10)), w);
 
   return next;
 }
@@ -131,10 +137,13 @@ export interface EvidenceSummary {
   resistance?: string;
   copyrightYear?: number;
   level?: number;
+  /** Printed set total read after the slash. */
+  total?: number;
 }
 
 export function summarizeEvidence(evidence: Evidence): EvidenceSummary {
   const name = topVote(evidence.names)?.key;
+  const totalVote = topVote(evidence.totals ?? {});
   const number = topVote(evidence.numbers)?.key;
   const setVote = topVote(evidence.sets);
   const hpVote = topVote(evidence.hps);
@@ -142,6 +151,7 @@ export function summarizeEvidence(evidence: Evidence): EvidenceSummary {
   return {
     name,
     number,
+    total: totalVote ? Number(totalVote.key) : undefined,
     numberPrefix: topVote(evidence.numberPrefixes)?.key,
     setId: setVote?.key,
     setName: setVote ? evidence.setNames[setVote.key] : undefined,
@@ -182,6 +192,14 @@ export interface ScoredCandidate {
   eliminated: boolean;
   /** Human-readable reasons, e.g. "number 272", "Silver Tempest". */
   reasons: string[];
+  /** Artwork cosine for this card, when the visual pass scored it. */
+  visual?: number;
+  /** Printing evidence actually matched (as opposed to merely surviving). */
+  matchedNumber?: boolean;
+  matchedSet?: boolean;
+  matchedDex?: boolean;
+  /** Weighted votes behind whichever printing signal matched. */
+  printingSupport?: number;
 }
 
 function normalizeNumber(value: string): string {
@@ -196,6 +214,64 @@ function numberDigits(value: string): string {
     .replace(/\D/g, "")
     .replace(/^0+(?=\d)/, "");
 }
+
+/**
+ * OCR glyph confusions that survive into collector numbers: a letter read
+ * where a digit belongs, or vice versa. Folding them lets "SWSH272" survive
+ * a "5WSH272" misread and "071" match "O71".
+ */
+const GLYPH_CONFUSIONS: Record<string, string> = {
+  O: "0",
+  Q: "0",
+  D: "0",
+  I: "1",
+  L: "1",
+  Z: "2",
+  A: "4",
+  S: "5",
+  G: "6",
+  B: "8",
+  T: "7",
+};
+
+function foldGlyphs(value: string): string {
+  return normalizeNumber(value)
+    .replace(/[^A-Z0-9]/g, "")
+    .replace(/[A-Z]/g, (c) => GLYPH_CONFUSIONS[c] ?? c);
+}
+
+/**
+ * How far two collector numbers are apart, in misread glyphs. 0 means the
+ * same printing; 1 is one plausible OCR slip; Infinity means different cards.
+ * Length differences are treated as different cards: "272" is an SV number,
+ * "SWSH272" a promo, and the old digits-only compare happily conflated them.
+ */
+export function numberDistance(a: string, b: string): number {
+  const fa = foldGlyphs(a);
+  const fb = foldGlyphs(b);
+  if (!fa || !fb) return Infinity;
+  if (fa === fb) return 0;
+  if (fa.length !== fb.length) return Infinity;
+  let d = 0;
+  for (let i = 0; i < fa.length; i++) if (fa[i] !== fb[i]) d++;
+  return d;
+}
+
+/**
+ * Weighted votes behind a key. Votes are quality-weighted (0.35–1 per frame),
+ * so this is roughly "how many decent frames said this".
+ */
+function support(record: Record<string, number>, key?: string): number {
+  if (!key) return 0;
+  return record[key] ?? 0;
+}
+
+/**
+ * A single frame is a guess; several agreeing frames are a sighting. Only
+ * corroborated evidence may eliminate a candidate — one blurry misread of a
+ * number or HP must not delete the card the user is actually holding.
+ */
+const VETO_AT = 1.5;
 
 function levenshtein(a: string, b: string): number {
   const m = a.length;
@@ -270,6 +346,22 @@ export function scoreCandidates(
     let eliminated = false;
     const reasons: string[] = [];
     const normNumber = normalizeNumber(card.number);
+    // Contradiction bookkeeping: strongest single mismatch, and the total.
+    let vetoMax = 0;
+    let vetoSum = 0;
+    let matchedNumber = false;
+    let matchedSet = false;
+    let matchedDex = false;
+    /** Votes behind whichever printing signal matched. */
+    let printingSupport = 0;
+
+
+    /** Record a contradiction and charge it against the candidate's score. */
+    const contradict = (weight: number, penalty: number): void => {
+      vetoMax = Math.max(vetoMax, weight);
+      vetoSum += weight;
+      score -= Math.min(penalty, Math.round(penalty * Math.min(1, weight)));
+    };
 
     if (seen.name) {
       const sim = nameSimilarity(seen.name, card.name);
@@ -286,35 +378,76 @@ export function scoreCandidates(
     }
 
     if (seen.number) {
-      if (
-        normNumber === seen.number ||
-        numberDigits(card.number) === numberDigits(seen.number)
-      ) {
+      const dist = numberDistance(card.number, seen.number);
+      if (dist === 0) {
         score += 60;
+        matchedNumber = true;
+        printingSupport = Math.max(
+          printingSupport,
+          support(evidence.numbers, seen.number),
+        );
         reasons.push(`№ ${card.number}`);
+      } else if (dist === 1) {
+        // One glyph apart: usually the card itself, read through glare.
+        score += 28;
+        matchedNumber = true;
+        printingSupport = Math.max(
+          printingSupport,
+          support(evidence.numbers, seen.number),
+        );
+        reasons.push(`№ ≈${seen.number}`);
       } else {
-        eliminated = true;
+        contradict(support(evidence.numbers, seen.number), 30);
       }
     } else if (seen.numberPrefix) {
       const prefix = seen.numberPrefix;
       const prefixDigits = numberDigits(prefix);
       const byPrefix =
         normNumber.startsWith(prefix) ||
-        numberDigits(card.number).startsWith(prefixDigits);
+        (prefixDigits.length > 0 &&
+          numberDigits(card.number).startsWith(prefixDigits));
       if (byPrefix) {
         score += 22;
+        matchedNumber = true;
+        printingSupport = Math.max(
+          printingSupport,
+          support(evidence.numberPrefixes, prefix),
+        );
         reasons.push(`№ ${prefix}…`);
       } else if (card.number) {
-        eliminated = true;
+        contradict(support(evidence.numberPrefixes, prefix), 22);
       }
     }
 
     if (seen.setId && card.setId) {
       if (card.setId === seen.setId) {
         score += 30;
+        matchedSet = true;
+        printingSupport = Math.max(
+          printingSupport,
+          support(evidence.sets, seen.setId),
+        );
         reasons.push(card.setName);
       } else {
-        eliminated = true;
+        contradict(support(evidence.sets, seen.setId), 30);
+      }
+    }
+
+    // The set size printed after the slash ("8/182") narrows a number to a
+    // couple of sets — read on the same line as the number, so it is as
+    // reliable, and it costs nothing extra to use.
+    if (seen.total != null && card.setPrintedTotal != null) {
+      const totalSupport = support(evidence.totals ?? {}, String(seen.total));
+      if (card.setPrintedTotal === seen.total) {
+        score += 20;
+        if (matchedNumber) {
+          matchedSet = true;
+          printingSupport = Math.max(printingSupport, Math.min(totalSupport,
+            support(evidence.numbers, seen.number ?? "")));
+        }
+        reasons.push(`/${seen.total}`);
+      } else {
+        contradict(totalSupport * 0.8, 20);
       }
     }
 
@@ -323,16 +456,23 @@ export function scoreCandidates(
         score += 15;
         reasons.push(`${seen.hp} HP`);
       } else {
-        eliminated = true;
+        // HP is three digits of OCR: a single read is the least trustworthy
+        // hard field on the card.
+        contradict(support(evidence.hps, String(seen.hp)), 15);
       }
     }
 
     if (seen.pokedexNo != null && card.nationalPokedexNumbers?.length) {
       if (card.nationalPokedexNumbers.includes(seen.pokedexNo)) {
         score += 20;
+        matchedDex = true;
+        printingSupport = Math.max(
+          printingSupport,
+          support(evidence.pokedexNos, String(seen.pokedexNo)),
+        );
         reasons.push(`№ ${seen.pokedexNo}`);
       } else {
-        eliminated = true;
+        contradict(support(evidence.pokedexNos, String(seen.pokedexNo)), 20);
       }
     }
 
@@ -343,7 +483,7 @@ export function scoreCandidates(
           score += 8;
           reasons.push(seen.stage);
         } else {
-          eliminated = true;
+          contradict(support(evidence.stages, seen.stage), 8);
         }
       }
     }
@@ -465,13 +605,57 @@ export function scoreCandidates(
       else if (visual < 0.25) score -= 10;
     }
 
-    return { card, score, eliminated, reasons };
+    // Eliminate only on corroborated contradictions: one field seen clearly
+    // and repeatedly, or several different fields all disagreeing.
+    if (vetoMax >= VETO_AT || vetoSum >= 2.5) eliminated = true;
+
+    return {
+      card,
+      score,
+      eliminated,
+      reasons,
+      visual,
+      matchedNumber,
+      matchedSet,
+      matchedDex,
+      printingSupport,
+    };
   });
 
   return scored.sort((a, b) => {
     if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
     return b.score - a.score;
   });
+}
+
+/**
+ * The printing the artwork clearly points at, once the *name* is settled by
+ * the text reader (the caller checks that). Waiting for the tiny collector
+ * number is the slowest part of a scan; when one printing's artwork stands
+ * well clear of every other printing of the same name, the number would only
+ * confirm it. Reprints that share artwork score within a few hundredths of
+ * each other and still wait for the number.
+ *
+ * Visual values here are calibrated: 0.62 ~ raw cosine 0.69, a 0.15 gap ~ 0.08.
+ */
+export function artworkPicksPrinting(
+  scored: ScoredCandidate[],
+): ScoredCandidate | null {
+  const alive = scored.filter((c) => !c.eliminated);
+  const top = alive[0];
+  if (!top) return null;
+  const v = top.visual ?? 0;
+  if (v < 0.62) return null;
+  const sameName = alive.filter(
+    (c) => c !== top && nameSimilarity(top.card.name, c.card.name) >= 0.8,
+  );
+  // A printing the visual pass never looked at could be the real one.
+  if (sameName.some((c) => c.visual == null)) return null;
+  const rival = Math.max(0, ...sameName.map((c) => c.visual ?? 0));
+  if (v - rival < 0.15) return null;
+  const otherName = alive.find((c) => c !== top && !sameName.includes(c));
+  if (otherName && top.score - otherName.score < 15) return null;
+  return top;
 }
 
 /**
@@ -483,7 +667,21 @@ export function isDecided(scored: ScoredCandidate[]): boolean {
   if (alive.length === 0) return false;
   if (alive.length === 1) return true;
   const [top, second] = alive;
-  return top.score >= 85 && top.score - second.score >= 25;
+  if (top.score < 85 || top.score - second.score < 25) return false;
+  // Same-name printings are the common wrong answer: 50 points of name plus
+  // 45 of artwork is enough to clear the bar without ever checking which
+  // printing it is. When a same-name rival is still alive, demand a printing
+  // signal (number, set, Pokédex) or an unmistakable artwork match.
+  const rivals = alive.filter(
+    (c) =>
+      c !== top && nameSimilarity(top.card.name, c.card.name) >= 0.8,
+  );
+  if (rivals.length === 0) return true;
+  // ...and the printing signal must itself be corroborated: a single frame
+  // that misreads the number into another real card must not lock it.
+  return (
+    (top.printingSupport ?? 0) >= VETO_AT || (top.visual ?? 0) >= 0.72
+  );
 }
 
 /**
@@ -523,9 +721,47 @@ export function presentationTop(
   if (!top) return null;
   if (isDecided(scored)) return top;
   const second = alive[1];
-  if (top.score >= 60 && (!second || top.score - second.score >= 12))
-    return top;
+  const margin = second ? top.score - second.score : top.score;
+  // A same-name runner-up means the open question is *which printing*; a
+  // name-plus-nudges leader is not worth showing yet.
+  const sameNameRival =
+    second != null && nameSimilarity(top.card.name, second.card.name) >= 0.8;
+  const needScore = sameNameRival ? 75 : 60;
+  const needMargin = sameNameRival ? 15 : 12;
+  if (top.score >= needScore && margin >= needMargin) return top;
+  // Same-art reprints (e.g. a Celebrations Classic Collection card and its
+  // original) tie forever: present the group and let the user pick.
+  if (isReprintTie(scored) && top.score >= 70) {
+    const group = reprintGroup(alive);
+    const outsider = alive.find((c) => !group.includes(c));
+    if (!outsider || top.score - outsider.score >= 15) return top;
+  }
   return null;
+}
+
+/** The leader plus every alive printing that shares its name and artwork. */
+function reprintGroup(alive: ScoredCandidate[]): ScoredCandidate[] {
+  const top = alive[0];
+  if (!top || top.visual == null) return top ? [top] : [];
+  const key = normalizeKey(top.card.name);
+  return alive.filter(
+    (c) =>
+      c === top ||
+      (normalizeKey(c.card.name) === key &&
+        c.visual != null &&
+        Math.abs(c.visual - (top.visual as number)) <= 0.06 &&
+        top.score - c.score <= 8),
+  );
+}
+
+/**
+ * True when the leader is tied with printings of the same card that share
+ * its artwork, so no further frame can tell them apart. Auto-scan must then
+ * stop and ask instead of silently adding an arbitrary printing.
+ */
+export function isReprintTie(scored: ScoredCandidate[]): boolean {
+  const alive = scored.filter((c) => !c.eliminated);
+  return reprintGroup(alive).length >= 2;
 }
 
 export interface ConfidenceReport {

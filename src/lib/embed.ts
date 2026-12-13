@@ -16,14 +16,23 @@
  */
 
 import { ART_REGION } from "./visual";
+import { normalizeKey } from "./parse";
 
 export interface EmbeddingIndex {
   ids: string[];
   names: string[];
+  /** Reference image URL per row (index meta), or null when unknown. */
+  imgs: (string | null)[];
   dim: number;
   /** Decoded float32 matrix, rows L2-normalised (converted once at load). */
   data: Float32Array;
   byId: Map<string, number>;
+  /**
+   * Fallback lookup by "NAME|NUMBER" for cards whose id differs between
+   * the index source (TCGdex) and the app's API (pokemontcg.io), e.g.
+   * sv04-008 vs sv4-8, swsh12.5-087 vs sv3pt5-87.
+   */
+  byNameNumber: Map<string, number>;
 }
 
 export interface EmbeddingHit {
@@ -48,17 +57,46 @@ let initSettle: {
 } | null = null;
 const pendingEmbeds = new Map<number, (v: Float32Array | null) => void>();
 let embedSeq = 0;
+/** Embeds sent to the worker whose reply has not arrived yet. */
+let embedsInFlight = 0;
+/** When the current in-flight embed was handed to the worker. */
+let embedStartedAt = 0;
+/** Vectors that arrived after their caller stopped waiting. */
+const lateEmbeds: { vec: Float32Array; at: number }[] = [];
+
+/**
+ * Takes an embedding that finished after its attempt had already moved on
+ * (the normal case on a phone, where one frame costs seconds). Returns null
+ * when there is nothing recent enough to be about the current frame.
+ */
+export function takeLateEmbed(maxAgeMs = 12000): Float32Array | null {
+  while (lateEmbeds.length > 0) {
+    const item = lateEmbeds.pop() as { vec: Float32Array; at: number };
+    if (Date.now() - item.at <= maxAgeMs) return item.vec;
+  }
+  return null;
+}
+/** Duration of the most recent successful inference, in ms (0 = unknown). */
+let lastEmbedMs = 0;
+/** Execution provider the worker settled on, once known. */
+let activeBackend: string | null = null;
 let indexPromise: Promise<EmbeddingIndex> | null = null;
 let cachedReady: ReadyEmbeddings | null = null;
 
 function modelUrl(): string {
   return `${import.meta.env.BASE_URL}models/vision_model.onnx`;
 }
+/**
+ * Bump whenever models/index.bin + index-meta.json are rebuilt: the server
+ * marks /models/ immutable for a year, so phones only refetch on a new URL.
+ * v2: +873 pokemontcg.io printings TCGdex lacked (Shiny Vault, galleries…).
+ */
+const INDEX_VERSION = 2;
 function indexUrl(): string {
-  return `${import.meta.env.BASE_URL}models/index.bin`;
+  return `${import.meta.env.BASE_URL}models/index.bin?v=${INDEX_VERSION}`;
 }
 function metaUrl(): string {
-  return `${import.meta.env.BASE_URL}models/index-meta.json`;
+  return `${import.meta.env.BASE_URL}models/index-meta.json?v=${INDEX_VERSION}`;
 }
 
 export type EmbeddingLoadState = "idle" | "loading" | "ready" | "failed";
@@ -77,6 +115,69 @@ export function embeddingLoadState(): {
 function failPendingEmbeds(): void {
   for (const resolve of pendingEmbeds.values()) resolve(null);
   pendingEmbeds.clear();
+  embedsInFlight = 0;
+}
+
+/**
+ * True while a previous frame is still being embedded. Mobile WASM needs
+ * several seconds per frame; queueing more just makes every one of them
+ * slower (and starves the page), so callers skip the pass instead.
+ */
+export function embedBusy(): boolean {
+  return embedsInFlight > 0;
+}
+
+/**
+ * True when an embed has been in flight for so long that the worker is
+ * wedged rather than slow — a WebGPU session on some Android drivers accepts
+ * the model and then never completes a run.
+ */
+export function embedStuck(ms = 15000): boolean {
+  return embedsInFlight > 0 && embedStartedAt > 0 && Date.now() - embedStartedAt > ms;
+}
+
+/** Execution provider to switch to after a wedged run (null = no better one). */
+export function fallbackBackend(): "wasm" | "webgpu" | null {
+  if (activeBackend === "webgpu") return "wasm";
+  return null;
+}
+
+/**
+ * Throws the worker away (dropping anything queued) and remembers a different
+ * execution provider, then warms a fresh one in the background. The index
+ * lives on the main thread, so only session creation is repeated.
+ */
+export function resetEmbedWorker(preferBackend?: "wasm" | "webgpu"): void {
+  failPendingEmbeds();
+  try {
+    worker?.terminate();
+  } catch {
+    /* already gone */
+  }
+  worker = null;
+  workerReadyFlag = false;
+  workerInitPromise = null;
+  initSettle = null;
+  activeBackend = null;
+  lastEmbedMs = 0;
+  if (preferBackend === "wasm") markGpuFailed();
+  if (preferBackend) {
+    try {
+      window.localStorage.setItem(EMBED_BACKEND_KEY, preferBackend);
+    } catch {
+      /* private mode */
+    }
+  }
+  prewarmEmbeddings();
+}
+
+/**
+ * How long this device takes to embed one frame (ms, 0 = not measured yet)
+ * and which execution provider is running — both feed the diagnostics
+ * readout and the caller's timeout budget.
+ */
+export function embedTiming(): { ms: number; backend: string | null } {
+  return { ms: lastEmbedMs, backend: activeBackend };
 }
 
 /**
@@ -85,6 +186,44 @@ function failPendingEmbeds(): void {
  * timeouts. The worker owns the ONNX session; the main thread only
  * sends pixels and receives vectors.
  */
+const EMBED_BACKEND_KEY = "cardfolio-embed-backend";
+/** When the GPU last failed its probe (ms epoch); retried after 3 days. */
+const GPU_FAIL_KEY = "cardfolio-gpu-fail";
+const GPU_RETRY_MS = 3 * 24 * 3600 * 1000;
+
+let gpuProbeNote = "";
+/** Outcome of the background WebGPU probe, for the diagnostics readout. */
+export function gpuProbeStatus(): string {
+  return gpuProbeNote;
+}
+
+function gpuProbeDue(): boolean {
+  try {
+    const at = Number(window.localStorage.getItem(GPU_FAIL_KEY) ?? 0);
+    return !(at > 0 && Date.now() - at < GPU_RETRY_MS);
+  } catch {
+    return true;
+  }
+}
+
+function markGpuFailed(): void {
+  try {
+    window.localStorage.setItem(GPU_FAIL_KEY, String(Date.now()));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** The execution provider that worked last time, if the page remembers one. */
+function embedBackendHint(): string | undefined {
+  try {
+    const v = window.localStorage.getItem(EMBED_BACKEND_KEY);
+    return v === "webgpu" || v === "wasm" ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function ensureWorker(): Promise<void> {
   if (workerReadyFlag) return Promise.resolve();
   if (!workerInitPromise) {
@@ -100,19 +239,63 @@ function ensureWorker(): Promise<void> {
           vec?: ArrayBuffer;
           error?: string;
           message?: string;
+          backend?: string;
+          ms?: number;
+          ok?: boolean;
+          reason?: string;
+          gpuMs?: number;
+          wasmMs?: number;
         };
+        if (m.type === "gpu-probe") {
+          if (m.ok) {
+            activeBackend = "webgpu";
+            if (m.gpuMs) lastEmbedMs = m.gpuMs;
+            gpuProbeNote = `gpu on: ${m.gpuMs}ms vs wasm ${m.wasmMs}ms`;
+            try {
+              window.localStorage.setItem(EMBED_BACKEND_KEY, "webgpu");
+              window.localStorage.removeItem(GPU_FAIL_KEY);
+            } catch {
+              /* private mode */
+            }
+          } else {
+            gpuProbeNote = `gpu off: ${m.reason ?? "failed"}`;
+            if (m.reason !== "no webgpu") markGpuFailed();
+          }
+          return;
+        }
         if (m.type === "ready") {
           workerReadyFlag = true;
+          if (m.backend === "webgpu" || m.backend === "wasm") {
+            activeBackend = m.backend;
+          }
+          // Remember which execution provider won: WebGPU session creation
+          // costs a 3 s hang on some Android builds before falling back.
+          if (m.backend === "webgpu" || m.backend === "wasm") {
+            try {
+              window.localStorage.setItem(EMBED_BACKEND_KEY, m.backend);
+            } catch {
+              /* private mode: just probe again next time */
+            }
+          }
           initSettle?.resolve();
           initSettle = null;
         } else if (m.type === "error") {
           initSettle?.reject(new Error(m.message ?? "worker init failed"));
           initSettle = null;
         } else if (m.type === "embed") {
+          if (embedsInFlight > 0) embedsInFlight -= 1;
+          if (embedsInFlight === 0) embedStartedAt = 0;
+          if (typeof m.ms === "number" && m.ms > 0) lastEmbedMs = m.ms;
           const resolve = pendingEmbeds.get(m.id ?? -1);
           if (resolve) {
             pendingEmbeds.delete(m.id as number);
             resolve(m.error ? null : new Float32Array(m.vec as ArrayBuffer));
+          } else if (!m.error && m.vec) {
+            // The caller gave up waiting (short budget on a slow device).
+            // Keep the vector anyway: the next attempt reuses it instead of
+            // paying for another 6-second inference.
+            lateEmbeds.push({ vec: new Float32Array(m.vec), at: Date.now() });
+            if (lateEmbeds.length > 3) lateEmbeds.shift();
           }
         }
       });
@@ -130,6 +313,9 @@ function ensureWorker(): Promise<void> {
           type: "init",
           // Absolute: workers resolve relative URLs against their own script.
           modelUrl: new URL(modelUrl(), window.location.href).href,
+          // Workers have no localStorage, so the page passes the last winner.
+          backend: embedBackendHint(),
+          probeGpu: embedBackendHint() !== "webgpu" && gpuProbeDue(),
         });
         setTimeout(() => {
           if (initSettle) {
@@ -167,13 +353,38 @@ export function decodeHalfArray(raw: Uint16Array): Float32Array {
   return out;
 }
 
+export function normalizeNumberPart(value: string): string {
+  return value
+    .toUpperCase()
+    .replace(/[0-9]+/g, (digits) => String(parseInt(digits, 10)));
+}
+
+function numberPartOfId(id: string): string {
+  const dash = id.indexOf("-");
+  return dash > 0 ? id.slice(dash + 1) : "";
+}
+
+function buildNameNumber(ids: string[], names: string[]): Map<string, number> {
+  const map = new Map<string, number>();
+  ids.forEach((id, i) => {
+    const key = `${normalizeKey(names[i] ?? "")}|${normalizeNumberPart(numberPartOfId(id))}`;
+    if (!map.has(key)) map.set(key, i);
+  });
+  return map;
+}
+
 async function loadIndex(): Promise<EmbeddingIndex> {
   const metaResponse = await fetch(metaUrl());
   if (!metaResponse.ok) throw new Error("Embedding index unavailable");
   const meta = (await metaResponse.json()) as {
     ids: string[];
     names: string[];
+    imgs?: (string | null)[];
   };
+  const imgs: (string | null)[] = meta.ids.map(
+    (_, i) => meta.imgs?.[i] ?? null,
+  );
+  const byNameNumber = buildNameNumber(meta.ids, meta.names);
 
   // Fast path: previously decoded Float32 matrix from Cache Storage.
   try {
@@ -192,7 +403,15 @@ async function loadIndex(): Promise<EmbeddingIndex> {
         const data = new Float32Array(buffer, 8);
         const byId = new Map<string, number>();
         meta.ids.forEach((id, i) => byId.set(id, i));
-        return { ids: meta.ids, names: meta.names, dim, data, byId };
+        return {
+          ids: meta.ids,
+          names: meta.names,
+          imgs,
+          dim,
+          data,
+          byId,
+          byNameNumber,
+        };
       }
     }
   } catch {
@@ -253,7 +472,15 @@ async function loadIndex(): Promise<EmbeddingIndex> {
     /* best-effort */
   }
 
-  return { ids: meta.ids, names: meta.names, dim, data, byId };
+  return {
+    ids: meta.ids,
+    names: meta.names,
+    imgs,
+    dim,
+    data,
+    byId,
+    byNameNumber,
+  };
 }
 
 const VISION_ENABLED_KEY = "cardfolio.vision.enabled";
@@ -296,12 +523,30 @@ export function prewarmEmbeddings(): void {
       cachedReady = { index };
       document.documentElement.dataset.coop = crossOriginIsolated ? "1" : "0";
       // Warmup inference now, during camera start, so the first real
-      // embed doesn't pay session/JIT startup inside a scan attempt.
+      // embed doesn't pay session/JIT startup inside a scan attempt. It is
+      // also the cheapest possible health check: a WebGPU session that
+      // accepts the model but never finishes a run would otherwise keep the
+      // worker busy for the rest of the session, and every scan attempt
+      // after that reported "embed busy" and never embedded anything.
       try {
         const blank = document.createElement("canvas");
         blank.width = 8;
         blank.height = 8;
-        await embedCanvas(blank);
+        const warmed = await Promise.race([
+          embedCanvas(blank).then((v) => v !== null),
+          new Promise<boolean>((resolve) =>
+            window.setTimeout(() => resolve(false), 9000),
+          ),
+        ]);
+        if (!warmed) {
+          const next = fallbackBackend();
+          if (next) {
+            console.warn(`[embed] warmup stalled on ${activeBackend}; retrying on ${next}`);
+            resetEmbedWorker(next);
+            return;
+          }
+          failPendingEmbeds();
+        }
       } catch {
         /* best-effort */
       }
@@ -364,12 +609,21 @@ export async function embedCanvas(
     // Embed the artwork window only: full-card embeddings are dominated by
     // the shared frame and fail to separate printings (bench: art 131/150
     // vs full 109/150 on hostile simulated photos).
+    // Landscape canvases (rotated rescue variants, sideways uploads):
+    // center-crop to card portrait aspect first so the artwork window
+    // lands on the art instead of mostly background.
+    const cropW =
+      canvas.width > canvas.height
+        ? Math.min(canvas.width, canvas.height * (63 / 88))
+        : canvas.width;
+    const cropH = canvas.width > canvas.height ? canvas.height : canvas.height;
+    const offX = (canvas.width - cropW) / 2;
     ctx.drawImage(
       canvas,
-      canvas.width * ART_REGION.x,
-      canvas.height * ART_REGION.y,
-      canvas.width * ART_REGION.w,
-      canvas.height * ART_REGION.h,
+      offX + cropW * ART_REGION.x,
+      cropH * ART_REGION.y,
+      cropW * ART_REGION.w,
+      cropH * ART_REGION.h,
       0,
       0,
       256,
@@ -384,11 +638,14 @@ export async function embedCanvas(
     }
     const id = ++embedSeq;
     const buffer = input.buffer;
+    embedsInFlight += 1;
+    embedStartedAt = Date.now();
     return await new Promise<Float32Array | null>((resolve) => {
       pendingEmbeds.set(id, resolve);
       worker?.postMessage({ type: "embed", id, data: buffer }, [buffer]);
     });
   } catch {
+    if (embedsInFlight > 0) embedsInFlight -= 1;
     return null;
   }
 }
@@ -399,34 +656,49 @@ export async function searchIndex(
   index: EmbeddingIndex,
   topK = 5,
 ): Promise<EmbeddingHit[]> {
-  const scores = new Float32Array(index.ids.length);
+  // Single pass with a bounded top-K list: no 22k-element score array and no
+  // full sort (which was most of the main-thread time and garbage per frame).
+  const rows: number[] = [];
+  const best: number[] = [];
+  // Yield rarely, and only while there is still work left: each
+  // setTimeout(0) costs a frame of touch latency (~4 ms on phones).
+  const CHUNK = 8192;
   for (let row = 0; row < index.ids.length; row++) {
-    scores[row] = cosineWithRow(query, index, row);
-    // Yield every 4096 rows (~2M multiply-adds) to keep taps responsive.
-    if (row > 0 && row % 4096 === 0) {
+    if (row > 0 && row % CHUNK === 0) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
+    const score = cosineWithRow(query, index, row);
+    if (rows.length === topK && score <= best[topK - 1]) continue;
+    let at = rows.length;
+    while (at > 0 && best[at - 1] < score) at--;
+    rows.splice(at, 0, row);
+    best.splice(at, 0, score);
+    if (rows.length > topK) {
+      rows.pop();
+      best.pop();
+    }
   }
-  const order = Array.from({ length: scores.length }, (_, i) => i).sort(
-    (a, b) => scores[b] - scores[a],
-  );
-  return order.slice(0, topK).map((row) => ({
+  return rows.map((row, i) => ({
     id: index.ids[row],
     name: index.names[row],
-    score: scores[row],
+    score: best[i],
   }));
 }
 
 /** Cosine similarity for specific candidate ids (skips ids not in the index). */
 export function candidateCosines(
   query: Float32Array,
-  ids: string[],
+  cards: { id: string; name: string; number: string }[],
   index: EmbeddingIndex,
 ): Map<string, number> {
   const out = new Map<string, number>();
-  for (const id of ids) {
-    const row = index.byId.get(id);
-    if (row !== undefined) out.set(id, cosineWithRow(query, index, row));
+  for (const card of cards) {
+    let row = index.byId.get(card.id);
+    if (row === undefined) {
+      const key = `${normalizeKey(card.name)}|${normalizeNumberPart(card.number)}`;
+      row = index.byNameNumber.get(key);
+    }
+    if (row !== undefined) out.set(card.id, cosineWithRow(query, index, row));
   }
   return out;
 }

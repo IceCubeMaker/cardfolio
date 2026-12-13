@@ -9,6 +9,7 @@ import {
   type ScanGuess,
 } from "./parse";
 import type { Observation, SetLite } from "../types";
+import { locateCard } from "./locate";
 
 export {
   cleanCardName,
@@ -20,7 +21,9 @@ export type { OcrLine, OcrResult, ScanGuess } from "./parse";
 
 export type ProgressFn = (label: string, progress?: number) => void;
 
-let workerPromise: Promise<any> | null = null;
+// Two workers: the name band and the number band are read at the same time
+// instead of one after the other (Tesseract is single-threaded per worker).
+const workerPromises: (Promise<any> | null)[] = [null, null];
 let progressSink: ProgressFn | null = null;
 
 const STATUS_LABELS: Record<string, string> = {
@@ -35,19 +38,22 @@ function labelFor(status: string): string {
   return STATUS_LABELS[status] ?? status.replace(/^\w/, (c) => c.toUpperCase());
 }
 
-async function getWorker(onProgress: ProgressFn): Promise<any> {
-  progressSink = onProgress;
-  if (!workerPromise) {
-    workerPromise = createWorker("eng", 1, {
+async function getWorker(onProgress: ProgressFn, slot = 0): Promise<any> {
+  if (slot === 0) progressSink = onProgress;
+  let pending = workerPromises[slot];
+  if (!pending) {
+    pending = createWorker("eng", 1, {
       logger: (m: { status?: string; progress?: number }) => {
-        if (m?.status) progressSink?.(labelFor(m.status), m.progress);
+        if (slot === 0 && m?.status)
+          progressSink?.(labelFor(m.status), m.progress);
       },
     }).catch((err) => {
-      workerPromise = null;
+      workerPromises[slot] = null;
       throw err;
     });
+    workerPromises[slot] = pending;
   }
-  return workerPromise;
+  return pending;
 }
 
 /** Warms up the OCR engine so the first real scan is not waiting on a 10 MB download. */
@@ -55,6 +61,7 @@ export function prewarmOcr(onProgress: ProgressFn): void {
   void getWorker(onProgress).catch(() => {
     /* surfaced on the actual scan attempt */
   });
+  void getWorker(() => undefined, 1).catch(() => undefined);
 }
 
 /**
@@ -62,16 +69,20 @@ export function prewarmOcr(onProgress: ProgressFn): void {
  * recognize call transparently creates a fresh worker.
  */
 export async function resetOcrWorker(): Promise<void> {
-  const pending = workerPromise;
-  workerPromise = null;
+  const pending = [...workerPromises];
+  workerPromises[0] = null;
+  workerPromises[1] = null;
   progressSink = null;
-  if (!pending) return;
-  try {
-    const worker = await pending;
-    await worker.terminate();
-  } catch {
-    /* already dead */
-  }
+  await Promise.all(
+    pending.map(async (p) => {
+      if (!p) return;
+      try {
+        await (await p).terminate();
+      } catch {
+        /* already dead */
+      }
+    }),
+  );
 }
 
 /**
@@ -132,8 +143,9 @@ export async function recognize(
   canvas: HTMLCanvasElement,
   onProgress: ProgressFn,
   psm?: string,
+  slot = 0,
 ): Promise<OcrResult> {
-  const worker = await getWorker(onProgress);
+  const worker = await getWorker(onProgress, slot);
   const options = psm ? { tessedit_pageseg_mode: psm } : {};
   const { data } = (await worker.recognize(canvas, options, {
     text: true,
@@ -232,9 +244,12 @@ export async function preprocessCanvas(
     const lum = new Uint8Array(out.width * out.height);
     const total = lum.length;
     // Chunked with yields: a 1000px photo is ~1.4M pixels and a single
-    // synchronous pass blocks touch input for hundreds of ms.
-    for (let base = 0; base < total; base += 50000) {
-      const end = Math.min(total, base + 50000);
+    // synchronous pass blocks touch input for hundreds of ms. Strips (a few
+    // hundred k pixels) go through in one go — yielding on those costs more
+    // than the work itself, since each setTimeout(0) is ~4ms of frame budget.
+    const CHUNK = 600000;
+    for (let base = 0; base < total; base += CHUNK) {
+      const end = Math.min(total, base + CHUNK);
       for (let j = base; j < end; j++) {
         const i = j * 4;
         const y = Math.round(px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114);
@@ -256,8 +271,8 @@ export async function preprocessCanvas(
       hi--;
     }
     const range = Math.max(1, hi - lo);
-    for (let base = 0; base < total; base += 50000) {
-      const end = Math.min(total, base + 50000);
+    for (let base = 0; base < total; base += CHUNK) {
+      const end = Math.min(total, base + CHUNK);
       for (let j = base; j < end; j++) {
         const mapped = Math.max(0, Math.min(255, Math.round(((lum[j] - lo) * 255) / range)));
         const i = j * 4;
@@ -341,37 +356,15 @@ export function meanAbsDiff(a: Float32Array, b: Float32Array): number {
 export async function scanCanvas(
   canvas: HTMLCanvasElement,
   onProgress: ProgressFn,
+  sets: SetLite[] = [],
+  opts: { cardFull?: boolean } = {},
 ): Promise<ScanGuess> {
-  onProgress("Reading the card name", 0.15);
-  const nameStrip = await preprocessCanvas(cropBand(canvas, 0, 0.26, 1.4));
-  const stripResult = await recognize(nameStrip, onProgress, "6");
-  const stripGuess = parseScan({
-    ...stripResult,
-    // parseScan ranks lines in the top 42% of the given height; within the
-    // strip that is exactly the name zone.
-    text: stripResult.text,
-  });
-  const stripName = stripGuess.name || null;
-
-  onProgress("Reading the card number", 0.45);
-  const numberStrip = await preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
-  const numberResult = await recognize(numberStrip, onProgress, "6");
-  const fromNumber = extractNumber(numberResult.text);
-
-  if (stripName && fromNumber) {
-    return {
-      name: stripName,
-      alternates: stripGuess.alternates,
-      number: fromNumber.number,
-      total: fromNumber.total,
-      raw: `${stripResult.text}\n${numberResult.text}`,
-    };
-  }
-
-  onProgress("Reading the full card", 0.6);
-  const fullResult = await recognize(await preprocessCanvas(canvas), onProgress);
-  const fullGuess = parseScan(fullResult);
-  return mergeScanGuess(fullGuess, stripName, numberResult.text);
+  // One implementation for every scan path: card-localised bands, PSM 7 on
+  // the printed name row, a full-frame read only when the rows give nothing.
+  // The old fixed fractions here (top 26% / bottom 20% of the raw crop)
+  // assumed the card filled the canvas exactly, which is why a manual scan
+  // could read "Bsn pr mare -" from a card that sat slightly inside it.
+  return (await observeCanvas(canvas, onProgress, sets, opts)).guess;
 }
 
 export interface ScanObservation {
@@ -380,85 +373,296 @@ export interface ScanObservation {
 }
 
 /**
- * One auto-scan observation: runs the name strip plus a full-frame pass
- * (and the number strip only if the number is still missing), then pulls
- * every identifying feature available — set logo, HP, artist, attacks…
- * for the incremental identifier to accumulate across frames.
+ * One auto-scan observation. The two strips that actually carry the
+ * identifying text — the printed name band and the collector-number band —
+ * are read first: they are a fraction of the pixels of a full-frame pass, and
+ * Tesseract reads them far more reliably than the busy card body. The full
+ * frame only runs when those two left something missing.
  */
 export async function observeCanvas(
   canvas: HTMLCanvasElement,
   onProgress: ProgressFn,
   sets: SetLite[],
+  opts: { cardFull?: boolean } = {},
 ): Promise<ScanObservation> {
   // Warped captures are 504px wide — name glyphs ~15px tall, too small for
   // Tesseract. Upscale small canvases so glyphs land in its comfort zone.
-  let src = canvas;
-  if (canvas.width < 700) {
-    const scaled = document.createElement("canvas");
-    const k = 1000 / canvas.width;
-    scaled.width = Math.round(canvas.width * k);
-    scaled.height = Math.round(canvas.height * k);
-    const sctx = scaled.getContext("2d", { willReadFrequently: true });
-    if (sctx) {
-      sctx.imageSmoothingEnabled = true;
-      sctx.imageSmoothingQuality = "high";
-      sctx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
-      src = scaled;
+  const src = ensureOcrWidth(canvas);
+
+  // Where the card actually is. Fixed fractions of the crop only line up
+  // when the card fills it exactly; with a margin, a card held low, or a
+  // capture the warper left alone, they cut through artwork — which is how
+  // "Snubbull" came out as "Bsn pr mare -". Bands are measured from the
+  // detected card box instead, with the old fractions as the fallback.
+  // Only a *warped* capture is the card edge to edge: a guide crop has the
+  // same aspect ratio, so guessing from the shape used to read the name band
+  // off the blanket ("Rls", "PIs") whenever detection missed a small card.
+  const box = opts.cardFull
+    ? { x: 0, y: 0, w: src.width, h: src.height }
+    : cardBox(src);
+
+  // The number band goes to the second worker right away and is read while
+  // the first worker reads the name: the two passes used to run back to
+  // back and made up most of an attempt's OCR time.
+  const bottomCanvasPromise = preprocessCanvas(
+    box
+      ? cropCardBand(src, box, 0, 0.92, 1, 1, 200)
+      : cropBand(src, 0.72, 1, 1.3),
+  );
+  const bottomFirst = bottomCanvasPromise.then((c) =>
+    recognize(c, () => undefined, "6", 1),
+  );
+  void bottomFirst.catch(() => undefined);
+
+  onProgress("Reading the card name", 0.2);
+  let nameResult: OcrResult;
+  if (box) {
+    // The printed name row: one line, wide strip, glyph-friendly upscale.
+    // The row sits between ~3% and ~10% of the card height on every era
+    // (measured on Base Set, Sword & Shield and Scarlet & Violet scans);
+    // a taller band spans the stage badge line and makes PSM 7 return
+    // nothing at all.
+    nameResult = await recognize(
+      await preprocessCanvas(cropCardBand(src, box, 0.02, 0.03, 0.98, 0.1)),
+      onProgress,
+      "7",
+    );
+    const tight = parseScan(nameResult);
+    // A name the reader is not sure about is worth a second, coarser look:
+    // PSM 7 occasionally turns a striped background into a "word".
+    if (!tight.name || (tight.confidence ?? 0) < 70) {
+      // Wider band: names that sit lower, or a box the detector only
+      // roughly bounded.
+      nameResult = joinOcr(
+        nameResult,
+        await recognize(
+          await preprocessCanvas(cropCardBand(src, box, 0, 0.02, 1, 0.3)),
+          onProgress,
+          "6",
+        ),
+      );
+    }
+  } else {
+    nameResult = await recognize(
+      await preprocessCanvas(cropBand(src, 0.04, 0.42, 1)),
+      onProgress,
+      "6",
+    );
+  }
+  const nameGuess = parseScan(nameResult);
+
+  onProgress("Reading the card number", 0.5);
+  // The collector number sits in the last text row, but its side depends on
+  // the era: modern cards print it bottom-LEFT (under the illustrator
+  // credit), Base Set prints it bottom-RIGHT. The full-width strip reads
+  // whichever side it is on; corners are only cropped out as a rescue.
+  const bottomCanvas = await bottomCanvasPromise;
+  let bottomResult = await bottomFirst;
+  // A second, sparser pass costs another second on a phone, so it is only
+  // spent where the number still changes the outcome: a name the reader was
+  // not sure about. When the name is clean, the number is corroboration only.
+  const weakName = !nameGuess.name || (nameGuess.confidence ?? 0) < 75;
+  if (box && weakName && !extractNumber(bottomResult.text)?.number) {
+    // PSM 6's layout analysis drops the tiny number row when it shares a
+    // line with the copyright and the flavour text. Sparse mode picks up
+    // single words wherever they are.
+    bottomResult = joinOcr(
+      bottomResult,
+      await recognize(bottomCanvas, onProgress, "11"),
+    );
+  }
+
+  if (box && weakName && !extractNumber(bottomResult.text)?.number) {
+    // Still nothing: the number shares its line with the copyright, which
+    // layout analysis keeps splitting away. A tight corner crop isolates the
+    // digits — modern cards print them bottom-left, Base-era ones bottom-right.
+    // Only for a weak name: this is the third OCR pass on the same strip.
+    const corners = [
+      [0.1, 0.945, 0.25, 0.982],
+      [0.68, 0.945, 0.96, 1],
+    ] as const;
+    for (const [x0, y0, x1, y1] of corners) {
+      const corner = await recognize(
+        await preprocessCanvas(
+          cropCardBand(src, box, x0, y0, x1, y1, 300),
+        ),
+        onProgress,
+        "7",
+      );
+      bottomResult = joinOcr(bottomResult, corner);
+      if (extractNumber(corner.text)?.number) break;
     }
   }
 
-  // Full frame first: it usually carries name, number and features in one
-  // pass. Focused strips only run as rescue when something is missing —
-  // that is what makes the common case fast.
-  onProgress("Reading the card", 0.2);
-  const fullResult = await recognize(await preprocessCanvas(src), onProgress);
-  const fullGuess = parseScan(fullResult);
-
-  let stripName: string | null = null;
-  let stripObs: Observation | null = null;
-  let stripConfidence: number | undefined;
-  if (!fullGuess.name || (fullGuess.confidence ?? 100) < 70) {
-    onProgress("Reading the card name", 0.5);
-    // Top 40% rather than 26%: the capture region includes a margin above
-    // the guide, so the printed name can sit lower within the crop.
-    const nameStrip = await preprocessCanvas(cropBand(src, 0.04, 0.42, 1.4));
-    const stripResult = await recognize(nameStrip, onProgress, "6");
-    const stripGuess = parseScan(stripResult);
-    stripName = stripGuess.name || null;
-    stripConfidence = stripGuess.confidence;
-    stripObs = extractFeatures(stripResult, sets, stripName ?? undefined);
-  }
-
+  const bottomText = bottomResult.text;
   let guess = mergeScanGuess(
-    fullGuess,
-    stripName,
-    fullResult.text,
-    stripConfidence,
+    nameGuess,
+    null,
+    bottomText,
+    nameGuess.confidence,
   );
-  let numberObs: Observation | null = null;
+  let fullResult: OcrResult | null = null;
 
-  if (!guess.number) {
-    onProgress("Reading the card number", 0.7);
-    const numberStrip = await preprocessCanvas(cropBand(src, 0.8, 1, 1.8));
-    const numberResult = await recognize(numberStrip, onProgress, "6");
+  if (!guess.name) {
+    // The bands only cover the name and number rows. Reading the whole card
+    // is expensive (a megapixel canvas on a phone), so it only happens when
+    // the rows gave nothing at all — never just because the collector number
+    // was stubborn, which most printings manage.
+    onProgress("Reading the card", 0.75);
+    fullResult = await recognize(await preprocessCanvas(src), onProgress);
+    const fullGuess = parseScan(fullResult);
+    const mergedNumberText = `${bottomText}\n${fullResult.text}`;
     guess = mergeScanGuess(
       fullGuess,
-      stripName,
-      numberResult.text,
-      stripConfidence,
+      guess.name || null,
+      mergedNumberText,
+      nameGuess.confidence,
     );
-    numberObs = extractFeatures(numberResult, sets, guess.name);
   }
 
-  const observation = extractFeatures(fullResult, sets, guess.name);
-  if (!observation.artist)
-    observation.artist = stripObs?.artist ?? numberObs?.artist;
-  if (!observation.hp && stripObs?.hp) observation.hp = stripObs.hp;
-  if (!observation.numberPrefix)
-    observation.numberPrefix = numberObs?.numberPrefix;
+  let observation = mergeObservations(
+    extractFeatures(nameResult, sets, guess.name),
+    extractFeatures(bottomResult, sets, guess.name),
+  );
+  if (fullResult) {
+    observation = mergeObservations(
+      observation,
+      extractFeatures(fullResult, sets, guess.name),
+    );
+  }
   if (guess.name) observation.name = guess.name;
   if (guess.number) observation.number = guess.number;
   if (guess.total) observation.total = guess.total;
 
   return { guess, observation };
+}
+
+/** Upscales a small capture so Tesseract sees glyphs at a usable size. */
+function ensureOcrWidth(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  if (canvas.width >= 700) return canvas;
+  const scaled = document.createElement("canvas");
+  const k = 1000 / canvas.width;
+  scaled.width = Math.round(canvas.width * k);
+  scaled.height = Math.round(canvas.height * k);
+  const sctx = scaled.getContext("2d", { willReadFrequently: true });
+  if (!sctx) return canvas;
+  sctx.imageSmoothingEnabled = true;
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
+  return scaled;
+}
+
+/** Axis-aligned bounds of a detected card, in source pixels. */
+interface CardBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Bounding box of the card in a capture (corner detector on a downscale).
+ * Returns null when nothing card-like is found, so callers can fall back to
+ * fixed fractions.
+ */
+function cardBox(source: HTMLCanvasElement): CardBox | null {
+  try {
+    const quad = locateCard(source, { minArea: 0.08 });
+    if (!quad || quad.score < 0.5) return null;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const p of quad.points) {
+      if (p.x < x0) x0 = p.x;
+      if (p.y < y0) y0 = p.y;
+      if (p.x > x1) x1 = p.x;
+      if (p.y > y1) y1 = p.y;
+    }
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w < 60 || h < 80) return null;
+    const aspect = w / h;
+    // A card is 63:88 (0.72); accept a generous band for perspective.
+    if (aspect < 0.45 || aspect > 1.1) return null;
+    return { x: x0, y: y0, w, h };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Crops a fraction of the detected card and upscales it so the text lands in
+ * Tesseract's comfort zone (~30-40px tall glyphs). Strips are a few tens of
+ * thousands of pixels, so even a 4x blow-up is cheap.
+ */
+function cropCardBand(
+  source: HTMLCanvasElement,
+  box: CardBox,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  targetHeight = 130,
+): HTMLCanvasElement {
+  const sx = Math.max(0, Math.round(box.x + box.w * x0));
+  const sy = Math.max(0, Math.round(box.y + box.h * y0));
+  const sw = Math.max(8, Math.round(box.w * (x1 - x0)));
+  const sh = Math.max(8, Math.round(box.h * (y1 - y0)));
+  const scale = Math.min(4, Math.max(1, Math.round(targetHeight / sh)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas is not available in this browser.");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(
+    source,
+    sx,
+    sy,
+    Math.min(sw, source.width - sx),
+    Math.min(sh, source.height - sy),
+    0,
+    0,
+    canvas.width,
+    canvas.height,
+  );
+  return canvas;
+}
+
+/** Concatenates two OCR passes over the same card region. */
+function joinOcr(a: OcrResult, b: OcrResult): OcrResult {
+  return {
+    text: `${a.text}\n${b.text}`,
+    lines: [...a.lines, ...b.lines],
+    width: a.width,
+    height: a.height,
+  };
+}
+
+/** Fills gaps in `base` from `extra`; arrays are unioned, not replaced. */
+function mergeObservations(
+  base: Observation,
+  extra: Observation,
+): Observation {
+  const out: Observation = { ...base };
+  const record = out as Record<string, unknown>;
+  for (const [key, value] of Object.entries(extra)) {
+    if (value == null) continue;
+    const current = record[key];
+    if (Array.isArray(current) && Array.isArray(value)) {
+      const seen = new Set(current.map((v) => JSON.stringify(v)));
+      for (const item of value) {
+        const id = JSON.stringify(item);
+        if (!seen.has(id)) {
+          seen.add(id);
+          current.push(item);
+        }
+      }
+    } else if (current == null) {
+      record[key] = value;
+    }
+  }
+  return out;
 }

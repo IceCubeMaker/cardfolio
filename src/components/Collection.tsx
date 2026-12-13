@@ -1,11 +1,12 @@
 import type { Currency, OwnedCard } from "../types";
 import {
+  computeTotals,
   displayNumber,
   effectiveFinish,
   finishShortLabel,
+  itemValue,
   money,
   plural,
-  priceOf,
   relativeTime,
   splitMoney,
 } from "../lib/format";
@@ -97,20 +98,10 @@ export function Summary({
   refreshing: boolean;
   onRefresh: () => void;
 }) {
-  let valueEur = 0;
-  let valueUsd = 0;
-  let cards = 0;
-  let unpriced = 0;
-  const sets = new Set<string>();
-  for (const item of items) {
-    cards += item.quantity;
-    if (item.card.setId) sets.add(item.card.setId);
-    const usd = priceOf(item.card, "USD", item.finish);
-    if (item.card.price.eur != null)
-      valueEur += item.card.price.eur * item.quantity;
-    if (usd != null) valueUsd += usd * item.quantity;
-    if (item.card.price.eur == null && usd == null) unpriced += item.quantity;
-  }
+  // Same rules as everywhere else: finish price × condition × quantity.
+  const totals = computeTotals(items);
+  const { valueEur, valueUsd, cards, unpriced } = totals;
+  const sets = { size: totals.sets };
 
   const primary = currency === "EUR" ? valueEur : valueUsd;
   const secondary = currency === "EUR" ? valueUsd : valueEur;
@@ -177,7 +168,7 @@ export function CardTile({
   currency: Currency;
   onOpen: () => void;
 }) {
-  const price = priceOf(item.card, currency, item.finish);
+  const price = itemValue(item, currency);
   const finish = effectiveFinish(item);
   const showFinish =
     finish != null &&

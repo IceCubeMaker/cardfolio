@@ -6,8 +6,33 @@ import type {
   SetLite,
 } from "../types";
 
-const BASE = "https://api.pokemontcg.io/v2";
+const DIRECT_BASE = "https://api.pokemontcg.io/v2";
+// Served from franz2 the database is proxied through the same origin (fast on
+// the tailnet, disk-cached server-side). Elsewhere (vite dev server, a laptop
+// preview) /api/v2 does not exist, so fall back to the public API.
+const PROXY_BASE = "/api/v2";
 const API_KEY_STORAGE = "cardfolio.apikey";
+
+/** null = not yet known, true = proxy works, false = use the direct API. */
+let proxyWorks: boolean | null = null;
+
+/** Why the last card-database request failed ("" = it worked). */
+let lastApiFailure = "";
+
+/**
+ * Human-readable reason the card lookup failed, for the on-screen
+ * diagnostics. Without this the scan just says "pool 0" and the user cannot
+ * tell an unreadable card from a dead database.
+ */
+export function lastApiError(): string {
+  return lastApiFailure;
+}
+
+function apiBases(): string[] {
+  if (proxyWorks === true) return [PROXY_BASE];
+  if (proxyWorks === false) return [DIRECT_BASE];
+  return [PROXY_BASE, DIRECT_BASE];
+}
 
 const SELECT_FIELDS = "id,name,number,set,rarity,images,tcgplayer,cardmarket";
 const DETAIL_FIELDS =
@@ -46,49 +71,113 @@ async function getJson<T>(path: string): Promise<T> {
   // The upstream API 500s intermittently; retry transient failures with
   // backoff instead of surfacing them to the scan immediately.
   let lastError: ApiError | null = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, attempt === 1 ? 350 : 1000),
-      );
-    }
-    let res: Response;
-    try {
-      res = await fetch(`${BASE}${path}`, { headers: requestHeaders() });
-    } catch {
+  bases: for (const base of apiBases()) {
+    const viaProxy = base === PROXY_BASE;
+    // The proxy already retries the flaky upstream itself, so one client
+    // retry is enough there; going direct needs the full ladder.
+    const maxAttempts = viaProxy ? 2 : 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, attempt === 1 ? 350 : 1000),
+        );
+      }
+      let res: Response;
+      try {
+        res = await fetch(`${base}${path}`, { headers: requestHeaders() });
+      } catch {
+        lastError = new ApiError(
+          "No connection to the card database. Check your network.",
+          0,
+        );
+        lastApiFailure = viaProxy ? "proxy unreachable" : "api unreachable";
+        if (viaProxy) break;
+        continue;
+      }
+      if (res.ok) {
+        let parsed: T;
+        try {
+          parsed = (await res.json()) as T;
+        } catch {
+          // A static server without the proxy answers with the app shell.
+          if (viaProxy) {
+            proxyWorks = false;
+            lastError = new ApiError("Card database error.", 0);
+            lastApiFailure = "proxy returned non-JSON";
+            break;
+          }
+          throw new ApiError("Card database error.", 0);
+        }
+        if (viaProxy) proxyWorks = true;
+        lastApiFailure = "";
+        return parsed;
+      }
+      if (res.status === 429) {
+        throw new ApiError(
+          "Daily rate limit reached. Add a free API key in Settings to raise it, or try again tomorrow.",
+          429,
+        );
+      }
+      if (res.status === 404) throw new ApiError("Card not found.", 404);
       lastError = new ApiError(
-        "No connection to the card database. Check your network.",
-        0,
+        `Card database error (${res.status}).`,
+        res.status,
       );
-      continue;
+      lastApiFailure = `${viaProxy ? "proxy" : "api"} ${res.status}`;
+      if (res.status < 500) throw lastError;
+      // A 5xx means the upstream API is down, not that the proxy is absent:
+      // retry a couple of times, then fail fast rather than repeating the
+      // whole dance against the direct API (which would hit the same outage).
+      if (viaProxy && attempt === maxAttempts - 1) break bases;
     }
-    if (res.ok) return (await res.json()) as T;
-    if (res.status === 429) {
-      throw new ApiError(
-        "Daily rate limit reached. Add a free API key in Settings to raise it, or try again tomorrow.",
-        429,
-      );
-    }
-    if (res.status === 404) throw new ApiError("Card not found.", 404);
-    lastError = new ApiError(
-      `Card database error (${res.status}).`,
-      res.status,
-    );
-    if (res.status < 500) throw lastError;
   }
   throw lastError ?? new ApiError("Card database error.", 0);
 }
 
-/** Preferred TCGplayer variants, most representative first. */
-const VARIANT_PREFERENCE = [
-  "holofoil",
-  "1stEditionHolofoil",
-  "unlimitedHolofoil",
-  "reverseHolofoil",
-  "1stEditionNormal",
-  "unlimited",
+/**
+ * TCGplayer variant keys with the ordinary printing first. A card is not a
+ * reverse holo unless it has to be: a modern common has both a `normal` and a
+ * `reverseHolofoil` price, and putting the reverse holo first made every
+ * scanned common default to the reverse-holo finish and quote its price.
+ */
+const BASE_PREFERENCE = [
   "normal",
+  "unlimited",
+  "1stEditionNormal",
+  "holofoil",
+  "unlimitedHolofoil",
+  "1stEditionHolofoil",
+  "1stEdition",
+  "reverseHolofoil",
 ];
+
+/**
+ * Holo rarities are only ever printed holo, so their holo price is the real
+ * one even when the data also carries a `normal` row (non-holo promo print).
+ */
+const HOLO_PREFERENCE = [
+  "holofoil",
+  "unlimitedHolofoil",
+  "1stEditionHolofoil",
+  "1stEdition",
+  "normal",
+  "unlimited",
+  "1stEditionNormal",
+  "reverseHolofoil",
+];
+
+/** Rarities that are always printed as a holo. */
+const HOLO_RARITY =
+  /holo|shining|radiant|rainbow|secret|amazing|gold|prism|ultra/i;
+
+export function finishesAreHolo(rarity: string | undefined): boolean {
+  return HOLO_RARITY.test(rarity ?? "");
+}
+
+/** Variant display order for a card, most likely physical print first. */
+export function finishPreference(rarity: string | undefined): string[] {
+  return finishesAreHolo(rarity) ? HOLO_PREFERENCE : BASE_PREFERENCE;
+}
 
 export function priceFromApi(raw: any): Price {
   const finishes = finishesFromApi(raw);
@@ -132,9 +221,12 @@ export function finishLabel(id: string): string {
 export function finishesFromApi(raw: any): FinishPrice[] {
   const variants: Record<string, any> = raw?.tcgplayer?.prices ?? {};
   const keys = Object.keys(variants);
+  const preference = finishPreference(raw?.rarity);
   const ordered = [
-    ...VARIANT_PREFERENCE.filter((k) => keys.includes(k)),
-    ...keys.filter((k) => !VARIANT_PREFERENCE.includes(k)),
+    ...preference.filter((k) => keys.includes(k)),
+    ...keys
+      .filter((k) => !preference.includes(k))
+      .sort((a, b) => a.localeCompare(b)),
   ];
   const out: FinishPrice[] = [];
   for (const key of ordered) {
@@ -143,6 +235,24 @@ export function finishesFromApi(raw: any): FinishPrice[] {
     if (typeof candidate === "number" && Number.isFinite(candidate)) {
       out.push({ id: key, label: finishLabel(key), usd: candidate });
     }
+  }
+  // Cardmarket prices the reverse holo separately; without this a EUR user
+  // saw the same value whichever finish they picked.
+  const cm = raw?.cardmarket?.prices ?? {};
+  const reverseEur = [cm.reverseHoloTrend, cm.reverseHoloSell].find(
+    (v) => typeof v === "number" && Number.isFinite(v) && v > 0,
+  );
+  if (reverseEur != null) {
+    const reverse = out.find((f) => f.id === "reverseHolofoil");
+    // Only where TCGplayer confirms the print exists: Cardmarket reports a
+    // reverse-holo trend even for cards never printed that way (LV.X).
+    if (reverse) reverse.eur = reverseEur;
+  }
+  if (out.length === 0) {
+    // No price rows at all (promos, brand-new sets): still record which print
+    // this most likely is, so adding the card does not leave its finish blank.
+    const id = finishesAreHolo(raw?.rarity) ? "holofoil" : "normal";
+    out.push({ id, label: finishLabel(id) });
   }
   return out;
 }
@@ -269,21 +379,38 @@ function parseNameNumber(term: string): { name: string; number?: string } {
 export function widenedAttempts(clean: string, number?: string): string[] {
   const phrase = clean.toLowerCase();
   const attempts: string[] = [];
-  if (number) attempts.push(`name:"${phrase}" number:${number}`);
+  // The API indexes collector numbers without leading zeros ("71", not "071").
+  const normalizedNumber = number && /^\d+$/.test(number) ? String(parseInt(number, 10)) : number;
+  const numberFilter = normalizedNumber ? ` number:${normalizedNumber}` : "";
+  if (normalizedNumber) attempts.push(`name:"${phrase}" number:${normalizedNumber}`);
   attempts.push(`name:"${phrase}"`);
+  // Bare token form. The API tokenises the name field, so a one-word name
+  // matches exactly — and it keeps working when the quoted phrase query is the
+  // one the (flaky) upstream is 500-ing on. Two forms give the caller a real
+  // second chance instead of a dead end.
+  if (!phrase.includes(" ")) attempts.push(`name:${phrase}`);
   const words = clean.split(" ").filter((w) => w.length >= 3);
   const first = words[0]?.toLowerCase();
   const last = words[words.length - 1]?.toLowerCase();
   if (first && words.length > 1) attempts.push(`name:${first}*`);
   if (last && words.length > 0) attempts.push(`name:${last}*`);
-  // Shortened prefixes rescue 1-2 character OCR errors at a word's end
-  // ("dedenng" -> "deden*" still finds Dedenne).
+  // Wildcard stems: OCR mangles the tail of a name far more often than the
+  // head, so "DedennSlNN" and "Bounsweett" are rescued by a prefix. Short
+  // stems are tried too, because the tail is not always the only damage.
+  // The collector number rides along when it was read: the database indexes
+  // it separately, so a stem + number is a tiny pool and usually the first
+  // query that hits.
+  const stems: string[] = [];
   for (const word of [first, last]) {
     if (!word || word.length < 5) continue;
-    attempts.push(`name:${word.slice(0, word.length - 1)}*`);
-    if (word.length - 2 >= 4)
-      attempts.push(`name:${word.slice(0, word.length - 2)}*`);
+    for (const cut of [word.length - 1, word.length - 2, 5]) {
+      if (cut < 5 || cut >= word.length) continue;
+      const stem = word.slice(0, cut);
+      if (!stems.includes(stem)) stems.push(stem);
+    }
   }
+  for (const stem of stems) attempts.push(`name:${stem}*${numberFilter}`);
+  for (const stem of stems) attempts.push(`name:${stem}*`);
   return [...new Set(attempts)];
 }
 
@@ -299,12 +426,19 @@ export async function searchCardsByName(
   if (clean.length < 2) return [];
   const pageSize = opts.pageSize ?? 250;
 
+  let serverFailures = 0;
   for (const q of widenedAttempts(clean, opts.number)) {
     try {
       const cards = await queryCards(q, pageSize);
       if (cards.length > 0) return cards;
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) throw err;
+      // API down (getJson already retried per query): widen anyway, because
+      // failures are per-request, and only give up after three dead queries.
+      if (err instanceof ApiError && err.status >= 500) {
+        serverFailures += 1;
+        if (serverFailures >= 3) return [];
+      }
       // A malformed lucene query should not abort the whole lookup.
     }
   }
@@ -317,6 +451,51 @@ export async function searchCardsByName(
  */
 const detailedPoolCache = new Map<string, CardDetail[]>();
 
+/**
+ * Every card printed as "<number>/<total>". The bottom line is read far more
+ * reliably than a stylised name, and the pair narrows the whole database to
+ * one or two cards — so the scanner can have a pool before it has a name.
+ */
+export async function searchByNumberTotal(
+  number: string,
+  total: number,
+): Promise<CardDetail[]> {
+  if (!/^\d{1,3}$/.test(number) || !(total > 0)) return [];
+  const n = String(parseInt(number, 10));
+  const key = `#${n}/${total}`;
+  const cached = detailedPoolCache.get(key);
+  if (cached) return cached;
+  const raw = await queryRaw(
+    `number:${n} set.printedTotal:${total}`,
+    50,
+    DETAIL_FIELDS,
+  );
+  const cards = raw
+    .map(toCardDetail)
+    .filter((c): c is CardDetail => c !== null);
+  if (cards.length > 0) detailedPoolCache.set(key, cards);
+  return cards;
+}
+
+const poolInflight = new Map<string, Promise<CardDetail[]>>();
+
+/**
+ * Starts fetching every printing of a name without waiting for it. Called with
+ * the artwork's best guess as soon as the image model answers, so the pool is
+ * usually there by the time the text reader has confirmed the name.
+ */
+export function prefetchPool(name: string): void {
+  const clean = sanitizeName(name);
+  if (clean.length < 2) return;
+  const key = `${clean.toLowerCase()}|`;
+  if (detailedPoolCache.has(key) || poolInflight.has(key)) return;
+  const pending = searchCardsDetailed(clean).finally(() =>
+    poolInflight.delete(key),
+  );
+  poolInflight.set(key, pending);
+  void pending.catch(() => undefined);
+}
+
 export async function searchCardsDetailed(
   name: string,
   opts: { number?: string; pageSize?: number } = {},
@@ -327,7 +506,20 @@ export async function searchCardsDetailed(
   const cached = detailedPoolCache.get(cacheKey);
   if (cached) return cached;
   const pageSize = opts.pageSize ?? 100;
+  // A complete name-only pool (prefetched from the artwork while the text
+  // reader was still busy) already holds every printing with that number;
+  // the scorer uses the number, so no second round trip is needed.
+  if (opts.number) {
+    const nameKey = `${clean.toLowerCase()}|`;
+    const whole =
+      detailedPoolCache.get(nameKey) ??
+      (poolInflight.has(nameKey)
+        ? await poolInflight.get(nameKey)!.catch(() => [] as CardDetail[])
+        : undefined);
+    if (whole && whole.length > 0 && whole.length < pageSize) return whole;
+  }
 
+  let serverFailures = 0;
   for (const q of widenedAttempts(clean, opts.number)) {
     try {
       const raw = await queryRaw(q, pageSize, DETAIL_FIELDS);
@@ -340,9 +532,37 @@ export async function searchCardsDetailed(
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) throw err;
-      // API is down right now (getJson already retried): fail fast so the
-      // scan attempt ends quickly and the next one can retry the pool.
-      if (err instanceof ApiError && err.status >= 500) return [];
+      // One upstream 5xx must not end the search: the next attempt is a
+      // different query, and the API fails per-request, not per-name. Give up
+      // only when three separate attempts have all died.
+      if (err instanceof ApiError && err.status >= 500) {
+        serverFailures += 1;
+        if (serverFailures >= 3) return [];
+      }
+    }
+  }
+
+  // Nothing matched the name at all. The collector number is read far more
+  // reliably than the name on a photographed card, so use it to pull every
+  // card printed with that number and let the scorer pick among them by name
+  // similarity and artwork. This is what turns "pool 0 · no cards named …"
+  // into a match when the name came out as "DedennSlNN".
+  const byNumber =
+    opts.number && /^\d+$/.test(opts.number)
+      ? String(parseInt(opts.number, 10))
+      : undefined;
+  if (byNumber) {
+    try {
+      const raw = await queryRaw(`number:${byNumber}`, 250, DETAIL_FIELDS);
+      const cards = raw
+        .map(toCardDetail)
+        .filter((c): c is CardDetail => c !== null);
+      if (cards.length > 0) {
+        detailedPoolCache.set(cacheKey, cards);
+        return cards;
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) throw err;
     }
   }
   return [];
@@ -411,4 +631,44 @@ export async function fetchCardsByIds(ids: string[]): Promise<CardInfo[]> {
     out.push(...cards);
   }
   return out;
+}
+
+/**
+ * A card saved before its database lookup landed: built from the artwork
+ * index alone, so it has no set name, no prices and often an image URL that
+ * does not exist.
+ */
+export function isCardStub(card: CardInfo): boolean {
+  return !card.setName || card.setName === "Unknown set";
+}
+
+/**
+ * Finds the real database card behind a stub. The artwork index uses another
+ * id scheme ("swsh12pt5-071" style numbers with zeros), so a direct id fetch
+ * often misses; name + collector number is the reliable fallback.
+ */
+export async function resolveCardStub(card: {
+  id: string;
+  name?: string;
+  number?: string;
+}): Promise<CardInfo | null> {
+  const byId = await fetchCardsByIds([card.id]).catch(() => [] as CardInfo[]);
+  if (byId[0] && !isCardStub(byId[0])) return byId[0];
+  if (!card.name) return null;
+  const dash = card.id.indexOf("-");
+  const rawNumber = card.number || (dash > 0 ? card.id.slice(dash + 1) : "");
+  const norm = (v: string) =>
+    v.toUpperCase().replace(/[0-9]+/g, (d) => String(parseInt(d, 10)));
+  const number = rawNumber ? norm(rawNumber) : undefined;
+  const found = await searchCardsByName(card.name, {
+    number,
+    pageSize: 50,
+  }).catch(() => [] as CardInfo[]);
+  if (found.length === 0) return null;
+  const setGuess = dash > 0 ? card.id.slice(0, dash).replace(/\./g, "pt") : "";
+  return (
+    found.find((c) => number && norm(c.number) === number && c.setId === setGuess) ??
+    found.find((c) => number && norm(c.number) === number) ??
+    (number ? null : found[0])
+  );
 }

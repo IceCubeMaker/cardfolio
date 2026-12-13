@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CardInfo, Condition, Currency } from "./types";
-import { fetchCardsByIds } from "./lib/api";
+import { fetchCardsByIds, isCardStub, resolveCardStub } from "./lib/api";
 import {
   addCard,
   applyCardData,
@@ -8,6 +8,7 @@ import {
   clearAll,
   findEntry,
   removeCard,
+  replaceCardData,
   setCondition,
   setFinish,
   setQuantity,
@@ -15,9 +16,19 @@ import {
 } from "./lib/store";
 import { money, plural, pricesStale, sortItems } from "./lib/format";
 import { setVisionEnabled, visionEnabled } from "./lib/embed";
+import {
+  addScanned,
+  clearBasket,
+  commitBasket,
+  removeScanned,
+  refreshScanned,
+  updateScanned,
+  useBasket,
+} from "./lib/basket";
 import { CardTile, EmptyCollection, Summary } from "./components/Collection";
 import { Scan } from "./components/Scan";
 import { SearchModal } from "./components/SearchModal";
+import { ScannedSheet } from "./components/ScannedSheet";
 import { CardSheet } from "./components/CardSheet";
 import { Settings } from "./components/Settings";
 import { Icon, Toast } from "./components/ui";
@@ -50,6 +61,7 @@ function initialView(): "collection" | "scan" {
 
 export default function App() {
   const { items, pricesUpdatedAt, totals } = useCollection();
+  const basket = useBasket();
   const [view, setView] = useState<"collection" | "scan">(initialView);
   const [currency, setCurrencyState] = useState<Currency>(loadCurrency);
   const [query, setQuery] = useState("");
@@ -57,6 +69,10 @@ export default function App() {
   const [detailUid, setDetailUid] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchPrefill, setSearchPrefill] = useState("");
+  const [basketOpen, setBasketOpen] = useState(false);
+  // Row being corrected with "pick another card" (scanned list only).
+  const [swapId, setSwapId] = useState<string | null>(null);
+  const [swapPrefill, setSwapPrefill] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [visionOn, setVisionOnState] = useState<boolean>(() => visionEnabled());
   const [refreshing, setRefreshing] = useState(false);
@@ -78,16 +94,68 @@ export default function App() {
   useEffect(() => {
     if (backfilledRef.current) return;
     backfilledRef.current = true;
-    const missing = items.filter((item) => !item.card.finishes?.length);
+    // Once per data version, re-fetch everything: v2 added per-finish EUR
+    // prices (reverse holo) and the finish list of cards saved without one.
+    const FINISH_DATA_KEY = "cardfolio.finishData.v2";
+    let refetchAll = false;
+    try {
+      refetchAll = window.localStorage.getItem(FINISH_DATA_KEY) !== "1";
+    } catch {
+      /* private mode */
+    }
+    const missing = refetchAll
+      ? items
+      : items.filter((item) => !item.card.finishes?.length);
     if (missing.length === 0) return;
-    void fetchCardsByIds(missing.map((item) => item.card.id))
+    void fetchCardsByIds([...new Set(missing.map((item) => item.card.id))])
       .then((fresh) => {
         if (fresh.length > 0) applyCardData(fresh);
+        if (refetchAll && fresh.length > 0) {
+          try {
+            window.localStorage.setItem(FINISH_DATA_KEY, "1");
+          } catch {
+            /* private mode */
+          }
+        }
       })
       .catch(() => undefined);
     // Intentionally run once with the initially loaded collection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Cards saved from the artwork index before their lookup landed have no
+  // set, price or working image. Resolve them to the real database card
+  // whenever one shows up in the collection (one try per id per session,
+  // one request at a time so a big backlog does not hammer the API).
+  const repairTriedRef = useRef(new Set<string>());
+  useEffect(() => {
+    const stubs = items
+      .map((item) => item.card)
+      .filter((card) => isCardStub(card) && !repairTriedRef.current.has(card.id));
+    if (stubs.length === 0) return;
+    for (const card of stubs) repairTriedRef.current.add(card.id);
+    void (async () => {
+      for (const card of stubs) {
+        const real = await resolveCardStub(card).catch(() => null);
+        if (real) replaceCardData(card.id, real);
+      }
+    })();
+  }, [items]);
+  useEffect(() => {
+    const stubs = basket.entries
+      .map((entry) => entry.card)
+      .filter(
+        (card) => isCardStub(card) && !repairTriedRef.current.has(`b:${card.id}`),
+      );
+    if (stubs.length === 0) return;
+    for (const card of stubs) repairTriedRef.current.add(`b:${card.id}`);
+    void (async () => {
+      for (const card of stubs) {
+        const real = await resolveCardStub(card).catch(() => null);
+        if (real) refreshScanned(real, card.id);
+      }
+    })();
+  }, [basket.entries]);
 
   // Deep links: ?view=scan, ?card=<uid>, ?open=settings|search
   useEffect(() => {
@@ -138,6 +206,29 @@ export default function App() {
     },
     [notify],
   );
+
+  // Scanned cards collect in a list instead of landing in the collection one
+  // at a time; the review sheet lets mistakes be fixed before anything is
+  // committed.
+  const scanAdd = useCallback(
+    (card: CardInfo, meta?: { confidence?: number; readNumber?: string }) => {
+      const result = addScanned(card, meta);
+      notify(
+        result.merged
+          ? `${card.name} — ×${result.entry.quantity} in the list`
+          : `${card.name} added · ${result.count} scanned`,
+      );
+    },
+    [notify],
+  );
+
+  const commitScanned = useCallback(() => {
+    const { cards } = commitBasket();
+    setBasketOpen(false);
+    if (cards === 0) return;
+    notify(`${plural(cards, "card")} added to your collection`);
+    setView("collection");
+  }, [notify]);
 
   const refreshPrices = useCallback(
     async (announce = true) => {
@@ -235,6 +326,17 @@ export default function App() {
           </nav>
 
           <div className="topbar-right">
+            {basket.count > 0 ? (
+              <button
+                type="button"
+                className="chip chip-btn"
+                onClick={() => setBasketOpen(true)}
+                title="Cards scanned but not added yet"
+              >
+                <span className="micro">To add</span>
+                <strong>{basket.count}</strong>
+              </button>
+            ) : null}
             {items.length > 0 ? (
               <div className="chip">
                 <span className="micro">Value</span>
@@ -337,7 +439,10 @@ export default function App() {
         <main className="shell">
           <Scan
             currency={currency}
-            onAdd={(card) => add(card, true)}
+            scanned={basket.count}
+            onAdd={scanAdd}
+            onRefresh={refreshScanned}
+            onReview={() => setBasketOpen(true)}
             onManualSearch={(prefill) => {
               setSearchPrefill(prefill);
               setSearchOpen(true);
@@ -352,6 +457,37 @@ export default function App() {
         currency={currency}
         onClose={() => setSearchOpen(false)}
         onAdd={(card) => add(card, false)}
+      />
+
+      <ScannedSheet
+        open={basketOpen}
+        entries={basket.entries}
+        currency={currency}
+        count={basket.count}
+        onClose={() => setBasketOpen(false)}
+        onUpdate={updateScanned}
+        onRemove={removeScanned}
+        onChangeCard={(entry) => {
+          setSwapPrefill(entry.card.name);
+          setSwapId(entry.id);
+        }}
+        onCommit={commitScanned}
+        onClear={() => {
+          clearBasket();
+          notify("Scanned list cleared");
+        }}
+      />
+
+      <SearchModal
+        open={swapId !== null}
+        prefill={swapPrefill}
+        currency={currency}
+        onClose={() => setSwapId(null)}
+        onAdd={(card) => {
+          if (swapId) updateScanned(swapId, { card });
+          setSwapId(null);
+          setBasketOpen(true);
+        }}
       />
 
       {detailItem ? (

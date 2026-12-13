@@ -6,7 +6,7 @@ import type {
   OwnedCard,
   Totals,
 } from "../types";
-import { computeTotals } from "./format";
+import { computeTotals, defaultFinish } from "./format";
 
 const STORAGE_KEY = "cardfolio.collection.v1";
 
@@ -24,21 +24,56 @@ function isOwnedCard(value: any): value is OwnedCard {
   );
 }
 
+/**
+ * Older builds listed the reverse-holo price first, so every scanned card was
+ * stored as `reverseHolofoil` — even ordinary commons that were never printed
+ * that way. Re-point those at the card's own default print once; a real
+ * reverse holo can still be set by hand in the card sheet.
+ */
+const FINISH_FIX_KEY = "cardfolio.finishFix.v1";
+
+function fixDefaultFinishes(items: OwnedCard[]): OwnedCard[] {
+  try {
+    if (localStorage.getItem(FINISH_FIX_KEY) === "1") return items;
+    localStorage.setItem(FINISH_FIX_KEY, "1");
+  } catch {
+    return items;
+  }
+  let changed = false;
+  const fixed = items.map((item) => {
+    if (item.finish !== "reverseHolofoil") return item;
+    const fallback = defaultFinish(item.card);
+    if (!fallback || fallback === "reverseHolofoil") return item;
+    changed = true;
+    return { ...item, finish: fallback };
+  });
+  return changed ? fixed : items;
+}
+
 function load(): CollectionState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return emptyState();
     const parsed = JSON.parse(raw);
-    const items = Array.isArray(parsed?.items)
+    const stored = Array.isArray(parsed?.items)
       ? parsed.items.filter(isOwnedCard)
       : [];
-    return {
+    const items = fixDefaultFinishes(stored);
+    const next: CollectionState = {
       items,
       pricesUpdatedAt:
         typeof parsed?.pricesUpdatedAt === "string"
           ? parsed.pricesUpdatedAt
           : null,
     };
+    if (items !== stored) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* keep the fixed state in memory even if it cannot be saved */
+      }
+    }
+    return next;
   } catch {
     return emptyState();
   }
@@ -77,7 +112,7 @@ export function newUid(): string {
 }
 
 function finishKeyOf(item: OwnedCard): string {
-  return item.finish ?? item.card.finishes?.[0]?.id ?? "";
+  return item.finish ?? defaultFinish(item.card) ?? "";
 }
 
 export function findEntry(
@@ -104,7 +139,7 @@ export function addCard(
 ): OwnedCard {
   const quantity = Math.max(1, Math.round(opts.quantity ?? 1));
   const condition = opts.condition ?? "NM";
-  const finishKey = opts.finish ?? card.finishes?.[0]?.id ?? "";
+  const finishKey = opts.finish ?? defaultFinish(card) ?? "";
 
   const existing = state.items.find(
     (item) =>
@@ -243,6 +278,21 @@ export function applyCardData(fresh: CardInfo[]): number {
     if (!freshCard) return item;
     updated += 1;
     return { ...item, card: mergeCard(item.card, freshCard) };
+  });
+  if (updated > 0) commit({ ...state, items });
+  return updated;
+}
+
+/**
+ * Swaps a stub saved under one id for the real card (another id). Prices,
+ * image and set come from the real card; quantity/condition/finish stay.
+ */
+export function replaceCardData(oldId: string, fresh: CardInfo): number {
+  let updated = 0;
+  const items = state.items.map((item) => {
+    if (item.card.id !== oldId) return item;
+    updated += 1;
+    return { ...item, card: mergeCard(item.card, fresh) };
   });
   if (updated > 0) commit({ ...state, items });
   return updated;

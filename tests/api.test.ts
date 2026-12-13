@@ -136,6 +136,52 @@ describe("finishesFromApi", () => {
     expect(card?.finishes?.[0]?.usd).toBe(342.5);
     expect(priceFromApi(RAW).usd).toBe(card?.finishes?.[0]?.usd);
   });
+
+  it("lists the ordinary print first for a non-holo card", () => {
+    // A modern common has both rows, and reverse holo used to win.
+    const common = {
+      ...RAW,
+      rarity: "Common",
+      tcgplayer: {
+        prices: {
+          reverseHolofoil: { market: 0.88 },
+          normal: { market: 0.12 },
+        },
+      },
+    };
+    expect(finishesFromApi(common).map((f) => f.id)).toEqual([
+      "normal",
+      "reverseHolofoil",
+    ]);
+    expect(priceFromApi(common).usd).toBe(0.12);
+  });
+
+  it("keeps unlimited ahead of 1st edition for old sets", () => {
+    const card = {
+      ...RAW,
+      rarity: "Common",
+      tcgplayer: {
+        prices: {
+          "1stEdition": { market: 90 },
+          unlimited: { market: 12 },
+        },
+      },
+    };
+    expect(finishesFromApi(card).map((f) => f.id)).toEqual([
+      "unlimited",
+      "1stEdition",
+    ]);
+  });
+
+  it("still names a finish when there are no price rows", () => {
+    expect(
+      finishesFromApi({ ...RAW, rarity: "Promo", tcgplayer: undefined }),
+    ).toEqual([{ id: "normal", label: "Normal" }]);
+    expect(
+      finishesFromApi({ ...RAW, rarity: "Rare Holo", tcgplayer: undefined })[0]
+        .id,
+    ).toBe("holofoil");
+  });
 });
 
 describe("widenedAttempts", () => {
@@ -151,6 +197,22 @@ describe("widenedAttempts", () => {
     expect(widenedAttempts("Dedenne", "145")[0]).toBe(
       'name:"dedenne" number:145',
     );
+  });
+
+  it("offers the bare token when the quoted phrase is the failing query", () => {
+    // The upstream 500s on the quoted phrase often enough that a one-word
+    // name needs a second, differently-shaped query.
+    expect(widenedAttempts("Bounsweet")).toContain("name:bounsweet");
+  });
+
+  it("rides the read number on the wildcard stems", () => {
+    // A stem plus the collector number is a tiny pool and usually the first
+    // query that hits, so it is tried before the stem on its own.
+    const attempts = widenedAttempts("Bounsweet", "008");
+    const stemNumber = attempts.findIndex((q) => q === "name:bouns* number:8");
+    const stemOnly = attempts.findIndex((q) => q === "name:bouns*");
+    expect(stemNumber).toBeGreaterThan(-1);
+    expect(stemOnly).toBeGreaterThan(stemNumber);
   });
 });
 
@@ -177,16 +239,25 @@ describe("parseNameNumber", () => {
 });
 
 describe("searchCardsDetailed resilience", () => {
-  it("fails fast on persistent 5xx instead of trying every widened query", async () => {
-    const fetchMock = vi.fn(() =>
+  it("widens past a 5xx but stops after three dead queries", async () => {
+    const fetchMock = vi.fn((_url: RequestInfo | URL) =>
       Promise.resolve(new Response("bad gateway", { status: 502 })),
     );
     vi.stubGlobal("fetch", fetchMock);
     try {
       const cards = await searchCardsDetailed("Pikachu");
       expect(cards).toEqual([]);
-      // One widened query x getJson's 3 retries, not ~7 queries x 3.
-      expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(3);
+      // The API fails per request, not per name, so a 5xx on the quoted
+      // phrase must not end the search — but three failed queries do.
+      const queries = new Set(
+        fetchMock.mock.calls.map((call) => {
+          const url = String(call[0]);
+          const at = url.indexOf("q=");
+          return at < 0 ? url : decodeURIComponent(url.slice(at + 2).split("&")[0]);
+        }),
+      );
+      expect(queries.size).toBeLessThanOrEqual(3);
+      expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(6);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -212,5 +283,27 @@ describe("API resilience", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("reverse holo EUR price", () => {
+  it("attaches Cardmarket's reverse-holo trend only to a real reverse print", () => {
+    const base = {
+      id: "pl3-11",
+      name: "Staraptor FB",
+      rarity: "Rare Holo",
+      images: { small: "s", large: "l" },
+      cardmarket: { prices: { trendPrice: 5.3, reverseHoloTrend: 5.82 } },
+    };
+    const both = finishesFromApi({
+      ...base,
+      tcgplayer: { prices: { holofoil: { market: 12 }, reverseHolofoil: { market: 9 } } },
+    });
+    expect(both.find((f) => f.id === "reverseHolofoil")?.eur).toBe(5.82);
+    const holoOnly = finishesFromApi({
+      ...base,
+      tcgplayer: { prices: { holofoil: { market: 12 } } },
+    });
+    expect(holoOnly.some((f) => f.id === "reverseHolofoil")).toBe(false);
   });
 });

@@ -15,6 +15,8 @@ export interface FinishPrice {
   id: string;
   label: string;
   usd?: number;
+  /** Cardmarket price for this finish, when it publishes one (reverse holo). */
+  eur?: number;
 }
 
 export interface CardInfo {

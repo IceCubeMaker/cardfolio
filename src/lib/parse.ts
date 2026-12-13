@@ -72,15 +72,31 @@ export function cleanCardName(input: string): string {
     tokens.shift();
   }
 
-  // Trailing ALL-CAPS junk from misread HP/rarity glyphs ("Dedenne NNN"),
-  // except genuine suffixes (GX, VMAX, VSTAR, EX).
-  const SUFFIX_OK = new Set(["GX", "VMAX", "VSTAR", "EX"]);
+  // Lowercase junk before the name: a misread stage badge, HP icon or
+  // stray dash reads as "oes od Snubbull", "yr - Charizard". Card names are
+  // title-cased and never start with a runt token, so drop them.
   while (
     tokens.length > 1 &&
-    /^[A-Z]{2,}$/.test(tokens[tokens.length - 1]) &&
-    !SUFFIX_OK.has(tokens[tokens.length - 1])
+    tokens[0].length <= 3 &&
+    !/\p{Lu}/u.test(tokens[0])
   ) {
-    tokens.pop();
+    tokens.shift();
+  }
+
+  // Trailing junk from misread glyphs: a stage badge, an HP icon or the tail
+  // of a rarity symbol reads as "Snubbull a", "Pikachu A", "Dedenne NNN".
+  // Genuine suffixes ("Mew ex", "Pikachu V", "Charizard GX") are kept.
+  const SUFFIX_LOWER = new Set(["ex", "gx", "v", "vmax", "vstar"]);
+  const SUFFIX_OK = new Set(["GX", "VMAX", "VSTAR", "EX"]);
+  while (tokens.length > 1) {
+    const last = tokens[tokens.length - 1];
+    if (SUFFIX_LOWER.has(last.toLowerCase()) || SUFFIX_OK.has(last)) break;
+    // Short runoff ("a", "A", "NNN") is never the end of a card name.
+    if (last.length <= 3 || /^[A-Z]{2,}$/.test(last)) {
+      tokens.pop();
+      continue;
+    }
+    break;
   }
 
   const text = tokens.slice(0, 4).join(" ").trim();
@@ -104,6 +120,21 @@ export function extractNumber(
       number: slash[1].replace(/^0+(?=\d)/, ""),
       total: slash[2],
     };
+  }
+
+  // Slash eaten by OCR: the collector row is only a few pixels tall, so
+  // "070/189" often comes back as "070.189", "070 189" or "070:189". Only
+  // trusted when the total looks like a set size and the number is smaller
+  // than it, so card body text ("HT: 2' WT. 17.2 lbs") cannot match.
+  const loose =
+    text.match(/\b(\d{1,3})\s*[.,|:`]\s*(\d{3})(?!\d)/) ??
+    text.match(/\b(\d{1,3})\s+(\d{3})(?!\d)/);
+  if (loose) {
+    const value = parseInt(loose[1], 10);
+    const total = parseInt(loose[2], 10);
+    if (value > 0 && value <= total && total >= 20 && total <= 400) {
+      return { number: String(value), total: String(total) };
+    }
   }
 
   // Promo / lettered numbers: "SWSH272", "XY123", "SM191"
@@ -157,8 +188,11 @@ export function mergeScanGuess(
   return {
     name,
     alternates: candidates.slice(1, 3),
-    number: found?.number ?? full.number,
-    total: found?.total ?? full.total,
+    // Only the number band (plus any full-frame read merged into it) counts.
+    // A number scraped from the name strip is usually an HP value or a
+    // regulation mark, and a wrong number vetoes the right card.
+    number: found?.number,
+    total: found?.total,
     confidence:
       stripWins && name === fromStrip ? stripConfidence : full.confidence,
     raw: full.raw,
@@ -248,6 +282,14 @@ function titleWords(input: string): string {
  * lines; a frame of the middle yields set logo and attack names.
  * The card name itself comes from parseScan, not here.
  */
+/**
+ * Prefixes that really appear in collector numbers (promos, Radiant/Crown
+ * collections, Trainer Gallery). Anything else in "letters + digits" shape is
+ * card-body noise.
+ */
+const PROMO_PREFIX_RE =
+  /(?:^|[^A-Z0-9])((?:SWSH|SVP|SVE|SV|SW|SM|XY|BW|DP|PL|PR|HGSS|GG|TG|RC|MCD|WCD|WB|CLB)\d{1,4})(?!\d)/;
+
 export function extractFeatures(
   result: OcrResult,
   sets: SetLite[],
@@ -312,15 +354,29 @@ export function extractFeatures(
     }
   }
 
-  // Set logo: longest known set name appearing in the OCR text wins.
+  // Set logo: longest known set name read as (nearly) a line of its own.
+  // A set name inside ordinary card text is not a logo: "Dragon Rush" is not
+  // the set "Dragon", an "Arceus" card is not from the set "Arceus". Such a
+  // false set vetoes every correct printing, so single-word set names (which
+  // collide with Pokémon and attack names) are never matched, and the name
+  // must make up most of the line it was read on.
   if (sets.length > 0) {
-    const haystack = ` ${normalizeKey(text)} `;
+    const lineKeys = (result.lines.length
+      ? result.lines.map((l) => l.text)
+      : text.split("\n")
+    )
+      .map((t) => normalizeKey(t))
+      .filter(Boolean);
     let best: SetLite | null = null;
     let bestLen = 0;
     for (const set of sets) {
       const key = normalizeKey(set.name);
-      if (key.length < 4 || key === "BASE") continue;
-      if (key.length > bestLen && haystack.includes(` ${key} `)) {
+      if (key.length < 4 || key === "BASE" || !key.includes(" ")) continue;
+      if (key.length <= bestLen) continue;
+      const onOwnLine = lineKeys.some(
+        (lk) => ` ${lk} `.includes(` ${key} `) && key.length >= lk.length * 0.7,
+      );
+      if (onOwnLine) {
         best = set;
         bestLen = key.length;
       }
@@ -331,12 +387,23 @@ export function extractFeatures(
     }
   }
 
-  // Partial collector number when no complete one was read.
+  // Partial collector number when no complete one was read. Only the bottom
+  // band of the card holds one, and only real promo/lettered prefixes exist:
+  // an "HP60" or "LV20" read from the card body must never become a prefix,
+  // because a prefix no card starts with vetoes the entire pool.
   if (!extractNumber(text)) {
-    const slashLeft = upper.match(/\b(\d{1,3})\s*\/(?!\s*\d{2,3}\b)/);
-    const promoPrefix = upper.match(/(?:^|[^A-Z0-9])([A-Z]{2,4}\d{2})(?!\d)/);
-    const prefix = slashLeft?.[1]?.replace(/^0+(?=\d)/, "") ?? promoPrefix?.[1];
-    if (prefix) obs.numberPrefix = prefix;
+    const bottomLines = result.lines.filter(
+      (line) => line.top >= result.height * 0.62,
+    );
+    const bottom = bottomLines.length
+      ? bottomLines.map((line) => line.text).join("\n")
+      : text;
+    const bottomUpper = bottom.toUpperCase();
+    const slashLeft = bottomUpper.match(/\b(\d{1,3})\s*\/(?!\s*\d)/);
+    const promoPrefix = bottomUpper.match(PROMO_PREFIX_RE);
+    const prefix =
+      slashLeft?.[1]?.replace(/^0+(?=\d)/, "") ?? promoPrefix?.[1];
+    if (prefix && prefix.length >= 2) obs.numberPrefix = prefix;
   }
 
   // Attack / ability phrases: short title-case lines from the card body.

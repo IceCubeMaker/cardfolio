@@ -6,7 +6,10 @@ import {
   confidenceReport,
   emptyEvidence,
   isDecided,
+  isReprintTie,
+  artworkPicksPrinting,
   nameSimilarity,
+  numberDistance,
   presentationTop,
   progressHint,
   scoreCandidates,
@@ -103,29 +106,40 @@ describe("scoreCandidates + isDecided", () => {
     expect(scored[2].card.id).toBe("c");
   });
 
-  it("a set logo sighting eliminates the other printings", () => {
-    const scored = scoreCandidates(
-      [a, b, c],
-      evidenceFrom({
-        name: "Archeops",
-        setId: "swsh12",
-        setName: "Silver Tempest",
-      }),
-    );
+  it("a corroborated set sighting eliminates the other printings", () => {
+    const obs = {
+      name: "Archeops",
+      setId: "swsh12",
+      setName: "Silver Tempest",
+    };
+    const scored = scoreCandidates([a, b, c], evidenceFrom(obs, obs));
     expect(isDecided(scored)).toBe(true);
     expect(scored[0].card.id).toBe("a");
     expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(true);
     expect(scored[0].reasons).toContain("Silver Tempest");
   });
 
-  it("collector number eliminates mismatches, prefix counts partially", () => {
-    const full = scoreCandidates([a, b], evidenceFrom({ number: "SWSH272" }));
+  it("a single set sighting scores but does not eliminate", () => {
+    // One frame can misread a logo; only corroboration may delete a card.
+    const scored = scoreCandidates(
+      [a, b],
+      evidenceFrom({ name: "Archeops", setId: "swsh12" }),
+    );
+    expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(false);
+    expect(scored[0].card.id).toBe("a");
+    expect(isDecided(scored)).toBe(false);
+  });
+
+  it("a corroborated collector number eliminates mismatches", () => {
+    const obs = { number: "272" };
+    const full = scoreCandidates([a, b], evidenceFrom(obs, obs));
     expect(full.find((s) => s.card.id === "a")?.eliminated).toBe(false);
     expect(full.find((s) => s.card.id === "b")?.eliminated).toBe(true);
 
+    const prefixObs = { numberPrefix: "27" };
     const prefix = scoreCandidates(
       [a, b],
-      evidenceFrom({ numberPrefix: "27" }),
+      evidenceFrom(prefixObs, prefixObs),
     );
     expect(prefix.find((s) => s.card.id === "a")?.reasons.join(" ")).toContain(
       "27",
@@ -134,11 +148,39 @@ describe("scoreCandidates + isDecided", () => {
     expect(isDecided(prefix)).toBe(true);
   });
 
-  it("HP mismatch eliminates", () => {
+  it("one misread number keeps the card in play", () => {
+    // The phone reads "131" off the card in the user's hand: number 131
+    // matches b, yet a (the real card) must survive so a later frame can fix it.
     const scored = scoreCandidates(
       [a, b],
-      evidenceFrom({ name: "Archeops", hp: 150 }),
+      evidenceFrom({ name: "Archeops", number: "131" }),
     );
+    expect(scored.find((s) => s.card.id === "a")?.eliminated).toBe(false);
+    expect(scored[0].card.id).toBe("b");
+  });
+
+  it("tolerates a one-glyph number misread", () => {
+    // "278" for "272": one digit off, still the same printing.
+    const obs = { name: "Archeops", number: "278" };
+    const scored = scoreCandidates([a, b], evidenceFrom(obs, obs));
+    const top = scored.find((s) => s.card.id === "a");
+    expect(top?.eliminated).toBe(false);
+    expect(top?.reasons.join(" ")).toContain("≈");
+    // b is corroborated out, so the near-miss leader is the only survivor.
+    expect(isDecided(scored)).toBe(true);
+  });
+
+  it("folds glyph confusions so a promo number survives OCR", () => {
+    expect(numberDistance("SWSH272", "5WSH272")).toBe(0);
+    expect(numberDistance("272", "27Z")).toBe(0);
+    expect(numberDistance("272", "131")).toBe(3);
+    // A digits-only compare used to conflate these.
+    expect(numberDistance("272", "SWSH272")).toBe(Infinity);
+  });
+
+  it("a corroborated HP mismatch eliminates", () => {
+    const obs = { name: "Archeops", hp: 150 };
+    const scored = scoreCandidates([a, b], evidenceFrom(obs, obs));
     expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(true);
   });
 
@@ -159,16 +201,14 @@ describe("scoreCandidates + isDecided", () => {
   });
 
   it("decides on score margin when several candidates survive", () => {
-    const scored = scoreCandidates(
-      [a, b],
-      evidenceFrom({
-        name: "Archeops",
-        setId: "swsh12",
-        setName: "Silver Tempest",
-        hp: 150,
-      }),
-    );
-    // b is eliminated by set+hp; margin logic also holds if it were not.
+    const obs = {
+      name: "Archeops",
+      setId: "swsh12",
+      setName: "Silver Tempest",
+      hp: 150,
+    };
+    const scored = scoreCandidates([a, b], evidenceFrom(obs, obs));
+    expect(scored.find((s) => s.card.id === "b")?.eliminated).toBe(true);
     expect(isDecided(scored)).toBe(true);
   });
 });
@@ -184,10 +224,10 @@ describe("nameSimilarity", () => {
 
 describe("progressHint", () => {
   it("narrates seen evidence and remaining possibilities", () => {
-    const evidence = evidenceFrom({ name: "Archeops", hp: 150 });
+    const evidence = evidenceFrom({ name: "Archeops" }, { name: "Archeops" });
     const scored = scoreCandidates([a, b], evidence);
     const hint = progressHint(evidence, scored);
-    expect(hint).toContain("1 match");
+    expect(hint).toContain("2 possibilities");
     expect(hint).toContain("Archeops");
   });
 
@@ -249,7 +289,9 @@ describe("extended signals", () => {
     expect(scored[0].card.id).toBe("fav");
     expect(scored[0].reasons).toContain("flavor text");
     expect(scored[0].reasons).toContain("attack damage");
-    expect(isDecided(scored)).toBe(true);
+    // Soft signals rank, but with a same-name rival still alive only a
+    // printing signal (or a very strong artwork match) may lock the result.
+    expect(isDecided(scored)).toBe(false);
   });
 
   it("frame type adds a matching bonus", () => {
@@ -299,16 +341,68 @@ describe("presentationTop", () => {
   });
 
   it("presents a 60+ leader with a clear margin (OCR-only path)", () => {
-    const fake = (id: string, score: number) =>
+    const fake = (id: string, score: number, name: string) =>
       ({
-        card: detail({ id }),
+        card: detail({ id, name }),
         score,
         eliminated: false,
         reasons: [],
       }) as never;
-    expect(presentationTop([fake("a", 65), fake("b", 50)])?.card.id).toBe("a");
-    expect(presentationTop([fake("a", 62), fake("b", 55)])).toBeNull();
-    expect(presentationTop([fake("a", 59), fake("b", 0)])).toBeNull();
+    expect(presentationTop([fake("a", 65, "Archeops"), fake("b", 50, "Archen")])?.card.id).toBe("a");
+    expect(presentationTop([fake("a", 62, "Archeops"), fake("b", 55, "Archen")])).toBeNull();
+    expect(presentationTop([fake("a", 59, "Archeops"), fake("b", 0, "Archen")])).toBeNull();
+  });
+
+  it("presents a tie between same-art reprints so the user can pick the printing", () => {
+    const fake = (id: string, name: string, score: number, visual?: number) =>
+      ({
+        card: detail({ id, name }),
+        score,
+        eliminated: false,
+        reasons: [],
+        visual,
+      }) as never;
+    // Garchomp C LV.X: Rising Rivals, Celebrations and the DP promo share
+    // artwork and text — nothing on the frame can ever separate them.
+    const scored = [
+      fake("pl3-145", "Garchomp C LV.X", 92, 0.9),
+      fake("cel25c-145_A", "Garchomp C LV.X", 92, 0.9),
+      fake("dpp-DP46", "Garchomp C LV.X", 90, 0.88),
+      fake("sm5-99", "Garchomp", 70, 0.5),
+    ];
+    expect(presentationTop(scored)?.card.id).toBe("pl3-145");
+    expect(isReprintTie(scored)).toBe(true);
+    // Different artwork is a real open question, not a reprint tie.
+    const differentArt = [
+      fake("a", "Garchomp C LV.X", 92, 0.9),
+      fake("b", "Garchomp C LV.X", 92, 0.6),
+      fake("c", "Garchomp", 70, 0.5),
+    ];
+    expect(isReprintTie(differentArt)).toBe(false);
+    // ...and the group must stand clear of other cards.
+    const crowded = [...scored.slice(0, 3), fake("x", "Garchomp", 85, 0.7)];
+    expect(presentationTop(crowded)).toBeNull();
+    // No artwork evidence: stay silent as before.
+    expect(
+      presentationTop([
+        fake("a", "Archeops", 50),
+        fake("b", "Archeops", 50),
+      ]),
+    ).toBeNull();
+  });
+
+  it("holds back a same-name leader that lacks printing evidence", () => {
+    const fake = (id: string, score: number) =>
+      ({
+        card: detail({ id, name: "Archeops" }),
+        score,
+        eliminated: false,
+        reasons: [],
+      }) as never;
+    // 65 vs 50 is "the name, plus a nudge" — likely the wrong printing.
+    expect(presentationTop([fake("a", 65), fake("b", 50)])).toBeNull();
+    // 80 vs 20 is the same name plus a printing signal's worth of score.
+    expect(presentationTop([fake("a", 80), fake("b", 20)])?.card.id).toBe("a");
   });
 });
 
@@ -324,15 +418,13 @@ describe("confidenceReport", () => {
   });
 
   it("rises with a strong, clear evidence leader and flags presentable", () => {
-    const scored = scoreCandidates(
-      [a, b],
-      evidenceFrom({
-        name: "Archeops",
-        setId: "swsh12",
-        setName: "Silver Tempest",
-        hp: 150,
-      }),
-    );
+    const obs = {
+      name: "Archeops",
+      setId: "swsh12",
+      setName: "Silver Tempest",
+      hp: 150,
+    };
+    const scored = scoreCandidates([a, b], evidenceFrom(obs, obs));
     const report = confidenceReport(scored);
     expect(report.topName).toBe("Archeops");
     expect(report.alive).toBe(1);
@@ -365,5 +457,40 @@ describe("visual bonus", () => {
     expect(top?.score).toBeGreaterThan(
       (scored.find((s) => s.card.id === "b")?.score ?? 0) + 25,
     );
+  });
+});
+
+describe("printed set total", () => {
+  it("separates same-number cards from different sets by the /total", () => {
+    const sv4 = detail({ id: "sv4-8", name: "Bounsweet", number: "8", setId: "sv4", setPrintedTotal: 182, hp: undefined, nationalPokedexNumbers: undefined });
+    const sv10 = detail({ id: "sv10-8", name: "Bounsweet", number: "8", setId: "sv10", setPrintedTotal: 182 + 9, hp: undefined, nationalPokedexNumbers: undefined });
+    let ev = emptyEvidence();
+    const obs: Observation = { name: "Bounsweet", number: "008", total: "182" };
+    ev = addObservation(ev, obs);
+    ev = addObservation(ev, obs);
+    expect(summarizeEvidence(ev).total).toBe(182);
+    const scored = scoreCandidates([sv10, sv4], ev);
+    const alive = scored.filter((c) => !c.eliminated);
+    expect(alive[0].card.id).toBe("sv4-8");
+    expect(alive[0].score).toBeGreaterThan((alive[1]?.score ?? -Infinity));
+  });
+});
+
+describe("artworkPicksPrinting", () => {
+  const p = (id: string, visual: number | undefined, score = 80) => ({
+    card: detail({ id, name: "Dewott" }),
+    score,
+    eliminated: false,
+    reasons: ["name"],
+    visual,
+  });
+  it("picks the printing whose artwork stands clear of the others", () => {
+    expect(artworkPicksPrinting([p("bw4-42", 0.73), p("bw1-41", 0.4, 60)])?.card.id).toBe("bw4-42");
+  });
+  it("waits for the number when reprints share the artwork", () => {
+    expect(artworkPicksPrinting([p("bw4-42", 0.73), p("bw9-30", 0.7, 78)])).toBeNull();
+  });
+  it("waits when a printing was never compared", () => {
+    expect(artworkPicksPrinting([p("bw4-42", 0.73), p("bw1-41", undefined, 50)])).toBeNull();
   });
 });

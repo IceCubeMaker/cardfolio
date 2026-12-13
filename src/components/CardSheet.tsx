@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { Condition, Currency, OwnedCard } from "../types";
+import { finishLabel, finishesAreHolo } from "../lib/api";
 import {
   CONDITIONS,
   CONDITION_FACTOR,
@@ -38,9 +39,22 @@ export function CardSheet({
     CONDITIONS.find((c) => c.value === item.condition) ?? CONDITIONS[0];
   const adjusted =
     price != null ? price * CONDITION_FACTOR[item.condition] : undefined;
-  const inferredFinish = /holo/i.test(card.rarity ?? "")
-    ? "holofoil"
-    : "normal";
+  const inferredFinish = finishesAreHolo(card.rarity) ? "holofoil" : "normal";
+  // The database only lists finishes it has prices for, and is not always
+  // complete, so the three common prints are always offered. A finish without
+  // its own price is valued at the card's main price, and says so.
+  const known = card.finishes?.length
+    ? card.finishes
+    : [{ id: inferredFinish, label: finishLabel(inferredFinish) }];
+  const finishOptions = [
+    ...known.map((f) => ({ ...f, priced: f.usd != null || f.eur != null })),
+    ...["normal", "holofoil", "reverseHolofoil"]
+      .filter((id) => !known.some((f) => f.id === id))
+      .map((id) => ({ id, label: finishLabel(id), priced: false })),
+  ];
+  const selectedFinish = finish ?? known[0].id;
+  const finishUnpriced = !finishOptions.find((f) => f.id === selectedFinish)
+    ?.priced;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -157,44 +171,37 @@ export function CardSheet({
             </select>
           </div>
 
-          {card.finishes && card.finishes.length > 0 ? (
-            <div className="sheet-row">
-              <label className="field-label" htmlFor="finish-select">
-                Finish
-              </label>
-              <select
-                id="finish-select"
-                value={finish ?? ""}
-                onChange={(event) => onFinish(event.target.value)}
-              >
-                {card.finishes.map((option) => {
-                  const optionPrice = priceOf(card, currency, option.id);
-                  return (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                      {optionPrice != null
-                        ? ` · ${money(optionPrice, currency)}`
-                        : ""}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          ) : (
-            <div className="sheet-row">
-              <label className="field-label" htmlFor="finish-select">
-                Finish
-              </label>
-              <select
-                id="finish-select"
-                value={inferredFinish}
-                onChange={(event) => onFinish(event.target.value)}
-              >
-                <option value={inferredFinish}>
-                  {inferredFinish === "holofoil" ? "Holofoil" : "Normal"}
-                </option>
-              </select>
-            </div>
+          <div className="sheet-row">
+            <label className="field-label" htmlFor="finish-select">
+              Finish
+            </label>
+            <select
+              id="finish-select"
+              value={selectedFinish}
+              onChange={(event) => onFinish(event.target.value)}
+            >
+              {finishOptions.map((option) => {
+                const optionPrice = option.priced
+                  ? priceOf(card, currency, option.id)
+                  : undefined;
+                return (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                    {optionPrice != null
+                      ? ` · ${money(optionPrice, currency)}`
+                      : option.priced
+                        ? ""
+                        : " · no price data"}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+          {finishUnpriced && (
+            <p className="est">
+              No separate price for this finish; valued at the card's main
+              price.
+            </p>
           )}
 
           <p className="est">

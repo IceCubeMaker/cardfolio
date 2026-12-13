@@ -89,7 +89,12 @@ export function priceOf(
   currency: "EUR" | "USD",
   finish?: string,
 ): number | undefined {
-  if (currency === "EUR") return card.price.eur;
+  if (currency === "EUR") {
+    const match = finish
+      ? card.finishes?.find((f) => f.id === finish && f.eur != null)
+      : undefined;
+    return match?.eur ?? card.price.eur;
+  }
   if (finish) {
     const match = card.finishes?.find((f) => f.id === finish && f.usd != null);
     if (match) return match.usd;
@@ -107,6 +112,20 @@ export function effectiveFinish(item: {
   finish?: string;
 }): string | undefined {
   return item.finish ?? defaultFinish(item.card);
+}
+
+/**
+ * What one copy of an owned/scanned card is worth: the price of its finish,
+ * discounted by its condition. Use this for every total, tile and sort, so
+ * condition and finish always count the same way.
+ */
+export function itemValue(
+  item: { card: CardInfo; finish?: string; condition?: Condition },
+  currency: "EUR" | "USD",
+): number | undefined {
+  const price = priceOf(item.card, currency, effectiveFinish(item));
+  if (price == null) return undefined;
+  return price * CONDITION_FACTOR[item.condition ?? "NM"];
 }
 
 export function finishOf(card: CardInfo, finishId: string | undefined) {
@@ -139,8 +158,8 @@ export function computeTotals(items: CollectionState["items"]): Totals {
     const qty = Math.max(1, item.quantity);
     cards += qty;
     if (item.card.setId) sets.add(item.card.setId);
-    const eur = item.card.price.eur;
-    const usd = priceOf(item.card, "USD", effectiveFinish(item));
+    const eur = itemValue(item, "EUR");
+    const usd = itemValue(item, "USD");
     if (eur != null) valueEur += eur * qty;
     if (usd != null) valueUsd += usd * qty;
     if (eur == null && usd == null) unpriced += qty;
@@ -159,15 +178,18 @@ export function computeTotals(items: CollectionState["items"]): Totals {
 }
 
 export function sortItems<
-  T extends { card: CardInfo; addedAt: string; finish?: string },
+  T extends {
+    card: CardInfo;
+    addedAt: string;
+    finish?: string;
+    condition?: Condition;
+  },
 >(items: T[], sort: "added" | "value" | "name", currency: "EUR" | "USD"): T[] {
   const copy = [...items];
   switch (sort) {
     case "value":
       return copy.sort(
-        (a, b) =>
-          (priceOf(b.card, currency, b.finish) ?? 0) -
-          (priceOf(a.card, currency, a.finish) ?? 0),
+        (a, b) => (itemValue(b, currency) ?? 0) - (itemValue(a, currency) ?? 0),
       );
     case "name":
       return copy.sort((a, b) => a.card.name.localeCompare(b.card.name));

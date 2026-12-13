@@ -19,9 +19,11 @@ function makeIndex(rows: Float32Array[]): EmbeddingIndex {
   return {
     ids,
     names,
+    imgs: ids.map(() => null),
     dim: DIM,
     data,
     byId: new Map(ids.map((id, i) => [id, i])),
+    byNameNumber: new Map(ids.map((_id, i) => [`CARD ${i}|${i}`, i])),
   };
 }
 
@@ -54,12 +56,19 @@ describe("index search", () => {
   it("scores only requested candidates, skipping unknown ids", () => {
     const scores = candidateCosines(
       unitVector(0),
-      ["card-0", "card-2", "nope"],
+      [
+        { id: "card-0", name: "Card 0", number: "0" },
+        { id: "card-2", name: "Card 2", number: "2" },
+        { id: "nope", name: "Nope", number: "9" },
+      ],
       index,
     );
     expect(scores.get("card-0")).toBeCloseTo(1);
     expect(scores.get("card-2")).toBeCloseTo(0);
     expect(scores.has("nope")).toBe(false);
+    // Fallback: unknown id but matching name+number (TCGdex vs pokemontcg ids).
+    const viaName = candidateCosines(unitVector(1), [{ id: "other-1", name: "Card 1", number: "01" }], index);
+    expect(viaName.get("other-1")).toBeCloseTo(1);
   });
 
   it("handles near-duplicates with partial overlap", async () => {

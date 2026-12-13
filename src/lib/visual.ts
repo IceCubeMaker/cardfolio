@@ -156,19 +156,29 @@ export function visualSimilarity(a: VisualFeatures, b: VisualFeatures): number {
   return Math.max(0, Math.min(1, value));
 }
 
+/** Per-image download ceiling for candidate artwork featurising. */
+const IMAGE_BUDGET_MS = 4000;
+
 export async function loadImageBitmap(
   url: string,
 ): Promise<ImageBitmap | null> {
   // Same-origin proxy first (franz2 can always reach the CDN), direct as fallback.
   const proxied = proxiedImageUrl(url);
   for (const candidate of proxied !== url ? [proxied, url] : [url]) {
+    // Hard budget per URL: a stalled image download used to hang the whole
+    // scan attempt (the attempt's promise never settled, so neither did the
+    // tick loop).
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), IMAGE_BUDGET_MS);
     try {
-      const response = await fetch(candidate);
+      const response = await fetch(candidate, { signal: ctrl.signal });
       if (!response.ok) continue;
       const blob = await response.blob();
       return await createImageBitmap(blob);
     } catch {
       /* try next */
+    } finally {
+      clearTimeout(timer);
     }
   }
   return null;
