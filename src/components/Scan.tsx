@@ -707,7 +707,7 @@ export function Scan({
         setCandidates([]);
         setAdded({});
         setLiveGuess(null);
-        setConfidence({ label: "Reading the card", pct: 0.05 });
+        setProgress({ label: "Reading the card", pct: 0.05 });
         setScanning(true);
       }
 
@@ -717,7 +717,7 @@ export function Scan({
           return;
         }
         let parsed = await scanCanvas(canvas, (label, pct) => {
-          if (manual) setConfidence({ label, pct: pct ?? 0 });
+          if (manual) setProgress({ label, pct: pct ?? 0 });
         });
         if (tokenRef.current !== token) return;
 
@@ -978,7 +978,7 @@ export function Scan({
       setPhase("reading");
       setError("");
       setPreview(null);
-      setConfidence({ label: "Preparing photo", pct: 0.04 });
+      setProgress({ label: "Preparing photo", pct: 0.04 });
       try {
         const bitmap = await createImageBitmap(file);
         let canvas: HTMLCanvasElement;
@@ -1119,7 +1119,7 @@ export function Scan({
                 <div className="progress">
                   <span
                     style={{
-                      width: `${Math.round((confidence.pct || 0) * 100)}%`,
+                      width: `${Math.round((progress.pct || 0) * 100)}%`,
                     }}
                   />
                 </div>
@@ -1331,7 +1331,7 @@ export function Scan({
             {reading ? (
               <div className="progress big">
                 <span
-                  style={{ width: `${Math.round((confidence.pct || 0) * 100)}%` }}
+                  style={{ width: `${Math.round((progress.pct || 0) * 100)}%` }}
                 />
               </div>
             ) : null}
