@@ -362,6 +362,7 @@ export function Scan({
       // one perfect shot. Present the top-3 as soon as the accumulated
       // best is confident and agrees with the current frame.
       let photoVec: Float32Array | null = null;
+      let embedDiag = "embed —";
       const readyNow = peekReadyEmbeddings();
       const hasVision = readyNow !== null;
       if (readyNow) {
@@ -373,10 +374,7 @@ export function Scan({
           if (photoVec && tokenRef.current === token) {
             const seq = (attemptSeqRef.current += 1);
             const hits = searchIndex(photoVec, readyNow.index, 10);
-            setDiag((prev) => ({
-              ...prev,
-              last: `embed top ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`,
-            }));
+            embedDiag = `embed ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`;
             for (const hit of hits) {
               const prev = bestCosRef.current.get(hit.id);
               if (!prev || hit.score > prev.score) {
@@ -403,11 +401,12 @@ export function Scan({
               ).catch(() => null);
               if (rawVec && tokenRef.current === token) {
                 const rawHits = searchIndex(rawVec, readyNow.index, 10);
-                if ((rawHits[0]?.score ?? 0) > (hits[0]?.score ?? 0) + 0.08) {
+                if ((rawHits[0]?.score ?? 0) > (hits[0]?.score ?? 0) + 0.03) {
                   photoVec = rawVec;
                   canvas = rawCrop;
                   hits.length = 0;
                   hits.push(...rawHits);
+                  embedDiag = `embed(raw) ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`;
                   for (const hit of hits) {
                     const prev = bestCosRef.current.get(hit.id);
                     if (!prev || hit.score > prev.score) {
@@ -548,7 +547,7 @@ export function Scan({
         parallelOkRef.current = false;
         void resetOcrWorker();
         setStageNote("Text reader timed out — retrying…");
-        setDiag((prev) => ({ ...prev, last: "ocr: timeout" }));
+        setDiag((prev) => ({ ...prev, last: `${embedDiag} · ocr: timeout` }));
         {
           const bestCosTop = [...bestCosRef.current.values()].sort(
             (a, b) => b.score - a.score,
@@ -562,6 +561,26 @@ export function Scan({
         return;
       }
       attemptsRef.current += 1;
+      if (!parsed.name && rawCropRef.current && rawCropRef.current !== canvas) {
+        try {
+          const alt = await withTimeout(
+            observeCanvas(rawCropRef.current, () => undefined, setsRef.current),
+            6000,
+          );
+          if (alt.guess.name && tokenRef.current === token) {
+            parsed = alt.guess;
+            observation =
+              quality < 1
+                ? { ...alt.observation, weight: quality }
+                : alt.observation;
+            canvas = rawCropRef.current;
+            embedDiag += " · ocr raw";
+          }
+        } catch {
+          /* keep the first read */
+        }
+        if (tokenRef.current !== token) return;
+      }
       if (tokenRef.current !== token) return;
 
       // No readable name? Ask the embedding index (nearest neighbour).
@@ -728,7 +747,7 @@ export function Scan({
 
       setDiag((prev) => ({
         ...prev,
-        last: `ocr "${parsed.name || "no text"}" · pool ${poolRef.current?.length ?? 0}`,
+        last: `${embedDiag} · ocr "${parsed.name || "no text"}" · pool ${poolRef.current?.length ?? 0}`,
       }));
       if (scored) {
         setStageNote("");
