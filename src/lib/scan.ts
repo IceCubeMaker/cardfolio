@@ -382,11 +382,28 @@ export async function observeCanvas(
   onProgress: ProgressFn,
   sets: SetLite[],
 ): Promise<ScanObservation> {
+  // Warped captures are 504px wide — name glyphs ~15px tall, too small for
+  // Tesseract. Upscale small canvases so glyphs land in its comfort zone.
+  let src = canvas;
+  if (canvas.width < 700) {
+    const scaled = document.createElement("canvas");
+    const k = 1000 / canvas.width;
+    scaled.width = Math.round(canvas.width * k);
+    scaled.height = Math.round(canvas.height * k);
+    const sctx = scaled.getContext("2d", { willReadFrequently: true });
+    if (sctx) {
+      sctx.imageSmoothingEnabled = true;
+      sctx.imageSmoothingQuality = "high";
+      sctx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
+      src = scaled;
+    }
+  }
+
   // Full frame first: it usually carries name, number and features in one
   // pass. Focused strips only run as rescue when something is missing —
   // that is what makes the common case fast.
   onProgress("Reading the card", 0.2);
-  const fullResult = await recognize(preprocessCanvas(canvas), onProgress);
+  const fullResult = await recognize(preprocessCanvas(src), onProgress);
   const fullGuess = parseScan(fullResult);
 
   let stripName: string | null = null;
@@ -396,7 +413,7 @@ export async function observeCanvas(
     onProgress("Reading the card name", 0.5);
     // Top 40% rather than 26%: the capture region includes a margin above
     // the guide, so the printed name can sit lower within the crop.
-    const nameStrip = preprocessCanvas(cropBand(canvas, 0.04, 0.42, 1.4));
+    const nameStrip = preprocessCanvas(cropBand(src, 0.04, 0.42, 1.4));
     const stripResult = await recognize(nameStrip, onProgress, "6");
     const stripGuess = parseScan(stripResult);
     stripName = stripGuess.name || null;
@@ -414,7 +431,7 @@ export async function observeCanvas(
 
   if (!guess.number) {
     onProgress("Reading the card number", 0.7);
-    const numberStrip = preprocessCanvas(cropBand(canvas, 0.8, 1, 1.8));
+    const numberStrip = preprocessCanvas(cropBand(src, 0.8, 1, 1.8));
     const numberResult = await recognize(numberStrip, onProgress, "6");
     guess = mergeScanGuess(
       fullGuess,

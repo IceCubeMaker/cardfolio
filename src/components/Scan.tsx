@@ -197,7 +197,7 @@ export function Scan({
   const bestCosRef = useRef(new Map<string, { score: number; at: number }>());
   const attemptSeqRef = useRef(0);
   const modelChipShownRef = useRef(false);
-  const embedBudgetRef = useRef(1500);
+  const embedBudgetRef = useRef(2500);
   const embedSlowRef = useRef(false);
   const parallelOkRef = useRef(true);
   const attemptStartedRef = useRef(0);
@@ -1088,6 +1088,9 @@ export function Scan({
           }
         } else {
           modelChipShownRef.current = false;
+          setLiveGuess((prev) =>
+            prev?.info?.startsWith("Loading vision model") ? null : prev,
+          );
         }
         {
           const ls = embeddingLoadState();
