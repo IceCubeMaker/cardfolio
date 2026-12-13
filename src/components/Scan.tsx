@@ -42,6 +42,7 @@ import {
   scoreAgainst,
   type VisualFeatures,
 } from "../lib/visual";
+import { locateCard, warpQuad } from "../lib/locate";
 import {
   cropToCanvas,
   BLUR_FLOOR,
@@ -96,6 +97,23 @@ function describeCameraError(err: unknown): string {
 function errorText(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   return "Something went wrong. Try again or search manually.";
+}
+
+/**
+ * Finds the card in a capture and warps it upright; falls back to the
+ * untouched crop when no card-like quadrilateral is confident.
+ */
+function straighten(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  try {
+    const quad = locateCard(canvas, { minArea: 0.25 });
+    if (quad && quad.score >= 0.55) {
+      const warped = warpQuad(canvas, quad, 630, 880);
+      if (warped) return warped;
+    }
+  } catch {
+    /* fall through to the raw crop */
+  }
+  return canvas;
 }
 
 function dedupe(cards: CardInfo[]): CardInfo[] {
@@ -299,7 +317,8 @@ export function Scan({
     };
 
     try {
-      return cropToCanvas(video, wide, 1000);
+      const cropped = cropToCanvas(video, wide, 1000);
+      return straighten(cropped);
     } catch {
       return null;
     }
@@ -959,7 +978,7 @@ export function Scan({
         } else {
           canvas = imageToCanvas(bitmap);
         }
-        await performScan(canvas, true);
+        await performScan(straighten(canvas), true);
       } catch (err) {
         setError(errorText(err));
         setPhase("error");

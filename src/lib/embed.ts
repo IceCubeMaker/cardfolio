@@ -15,6 +15,8 @@
  * with models/index-meta.json {ids, names}.
  */
 
+import { ART_REGION } from "./visual";
+
 export interface EmbeddingIndex {
   ids: string[];
   names: string[];
@@ -96,8 +98,8 @@ export function decodeHalfArray(raw: Uint16Array): Float32Array {
   return out;
 }
 
-const F32_CACHE = "cardfolio-embed-v1";
-const F32_KEY = "index-f32-v1";
+const F32_CACHE = "cardfolio-embed-v2";
+const F32_KEY = "index-f32-v2";
 
 async function loadIndex(): Promise<EmbeddingIndex> {
   const metaResponse = await fetch(metaUrl());
@@ -279,7 +281,20 @@ export async function embedCanvas(
     small.height = 256;
     const ctx = small.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
-    ctx.drawImage(canvas, 0, 0, 256, 256);
+    // Embed the artwork window only: full-card embeddings are dominated by
+    // the shared frame and fail to separate printings (bench: art 131/150
+    // vs full 109/150 on hostile simulated photos).
+    ctx.drawImage(
+      canvas,
+      canvas.width * ART_REGION.x,
+      canvas.height * ART_REGION.y,
+      canvas.width * ART_REGION.w,
+      canvas.height * ART_REGION.h,
+      0,
+      0,
+      256,
+      256,
+    );
     const { data } = ctx.getImageData(0, 0, 256, 256);
     const input = new Float32Array(3 * 256 * 256);
     for (let i = 0; i < 256 * 256; i++) {
