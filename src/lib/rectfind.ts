@@ -35,7 +35,7 @@ export interface CardRect {
 
 const CARD_ASPECT = 63 / 88;
 const ANGLES: number[] = [];
-for (let d = -20; d <= 20; d += 2) ANGLES.push(d);
+for (let d = -45; d <= 45; d += 2) ANGLES.push(d);
 
 interface Grad {
   gx: Float32Array;
@@ -195,11 +195,26 @@ function stepConsistency(
   return total ? Math.max(pos, neg) / total : 0;
 }
 
+export interface RectfindDebug {
+  onReject?: (stage: string, info: Record<string, number>) => void;
+}
+
 export function findCardRect(
   gray: ArrayLike<number>,
   w: number,
   h: number,
+  debug?: RectfindDebug,
 ): CardRect | null {
+  const fails = {
+    aspect: 0,
+    share: 0,
+    center: 0,
+    outside: 0,
+    coverage: 0,
+    step: 0,
+    score: 0,
+  };
+  let bestScoreSeen = 0;
   if (w < 24 || h < 24) return null;
   const g = gradients(gray, w, h);
 
@@ -271,18 +286,28 @@ export function findCardRect(
             if (B - T < h * 0.25) continue;
             const height = (B - T) * cos;
             const aspect = width / height;
-            if (aspect < CARD_ASPECT * 0.85 || aspect > CARD_ASPECT * 1.15)
+            if (aspect < CARD_ASPECT * 0.85 || aspect > CARD_ASPECT * 1.15) {
+              fails.aspect++;
               continue;
+            }
             const share = (width * height) / (w * h);
-            if (share < 0.18 || share > 1.05) continue;
+            if (share < 0.1 || share > 1.05) {
+              fails.share++;
+              continue;
+            }
             const tl = corner(L, T);
             const tr = corner(R, T);
             const br = corner(R, B);
             const bl = corner(L, B);
             const mx = (tl.x + br.x) / 2;
             const my = (tl.y + br.y) / 2;
-            if (Math.abs(mx - cx0) > w * 0.25 || Math.abs(my - cy0) > h * 0.25)
+            if (
+              Math.abs(mx - cx0) > w * 0.25 ||
+              Math.abs(my - cy0) > h * 0.25
+            ) {
+              fails.center++;
               continue;
+            }
             // Mostly inside the frame (a corner may poke out a little).
             const out = [tl, tr, br, bl].filter(
               (p) =>
@@ -291,7 +316,10 @@ export function findCardRect(
                 p.x > w * 1.08 ||
                 p.y > h * 1.08,
             ).length;
-            if (out > 0) continue;
+            if (out > 0) {
+              fails.outside++;
+              continue;
+            }
             const sides = [
               coverage(g, w, h, tl, bl, true),
               coverage(g, w, h, tr, br, true),
@@ -300,11 +328,20 @@ export function findCardRect(
             ];
             const sorted = [...sides].sort((p, q) => p - q);
             // One side may be hidden by fingers; the other three must hold.
-            if (sorted[1] < 0.35) continue;
+            if (sorted[1] < 0.35) {
+              fails.coverage++;
+              continue;
+            }
             // Unit vectors pointing into the card across each side.
             const inset = Math.max(2, Math.round(0.035 * width));
-            const ux = { x: cos * inset, y: -Math.sin((deg * Math.PI) / 180) * inset };
-            const uy = { x: Math.sin((deg * Math.PI) / 180) * inset, y: cos * inset };
+            const ux = {
+              x: cos * inset,
+              y: -Math.sin((deg * Math.PI) / 180) * inset,
+            };
+            const uy = {
+              x: Math.sin((deg * Math.PI) / 180) * inset,
+              y: cos * inset,
+            };
             const neg = (v: RectPoint) => ({ x: -v.x, y: -v.y });
             const smooth =
               (smoothInside(g, w, h, tl, bl, ux) +
@@ -319,14 +356,21 @@ export function findCardRect(
               stepConsistency(gray, w, h, bl, br, neg(uy)),
             ].sort((p, q) => q - p);
             const stepScore = (steps[0] + steps[1] + steps[2]) / 3;
-            if (stepScore < 0.55) continue;
+            if (stepScore < 0.55) {
+              fails.step++;
+              continue;
+            }
             const edgeScore =
               0.25 * (sorted[0] + sorted[1] + sorted[2] + sorted[3]);
             const score = 0.45 * edgeScore + 0.25 * smooth + 0.3 * stepScore;
             // Inner rectangles (artwork window, text box, inner border) can
             // be just as well-edged as the card itself; the card is the
             // largest well-supported one.
-            if (score < 0.55) continue;
+            bestScoreSeen = Math.max(bestScoreSeen, score);
+            if (score < 0.55) {
+              fails.score++;
+              continue;
+            }
             const rank = score * (0.4 + Math.min(1, share));
             if (rank > bestRank) {
               bestRank = rank;
@@ -337,5 +381,6 @@ export function findCardRect(
       }
     }
   }
+  if (!best) debug?.onReject?.("all-gates", { ...fails, bestScoreSeen });
   return best;
 }

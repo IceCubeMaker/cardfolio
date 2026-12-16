@@ -158,7 +158,7 @@ async function straighten(
 ): Promise<{ canvas: HTMLCanvasElement; warped: boolean }> {
   try {
     const quad = locateCard(canvas, {
-      minArea: 0.12,
+      minArea: 0.05,
       onReject: (stage, info) =>
         console.log("[scan] locate reject", stage, JSON.stringify(info)),
     });
@@ -178,7 +178,17 @@ async function straighten(
     }
     const share =
       ((x1 - x0) * (y1 - y0)) / Math.max(1, canvas.width * canvas.height);
-    const aspect = (x1 - x0) / Math.max(1, y1 - y0);
+    // Side-length aspect (not bounding-box): a sideways card's bbox is
+    // landscape even though the card itself is portrait-shaped.
+    const topLen = Math.hypot(
+      quad.points[1].x - quad.points[0].x,
+      quad.points[1].y - quad.points[0].y,
+    );
+    const sideLen = Math.hypot(
+      quad.points[3].x - quad.points[0].x,
+      quad.points[3].y - quad.points[0].y,
+    );
+    const aspect = topLen / Math.max(1, sideLen);
     const cardLike = aspect > 0.5 && aspect < 1.05;
     if (cardLike && (quadSkew(quad) >= 0.03 || share < 0.82)) {
       const warped = await warpQuad(canvas, quad, 504, 704);
@@ -314,7 +324,10 @@ function snapToKnownName(
 }
 
 /** Rotates a canvas by an arbitrary in-plane angle (degrees, CW positive). */
-function rotateCanvasByAngle(src: HTMLCanvasElement, deg: number): HTMLCanvasElement {
+function rotateCanvasByAngle(
+  src: HTMLCanvasElement,
+  deg: number,
+): HTMLCanvasElement {
   const rad = (deg * Math.PI) / 180;
   const cos = Math.abs(Math.cos(rad));
   const sin = Math.abs(Math.sin(rad));
@@ -330,6 +343,19 @@ function rotateCanvasByAngle(src: HTMLCanvasElement, deg: number): HTMLCanvasEle
 }
 
 /** Rotates a canvas by +90deg (CW) or -90deg (CCW). */
+/** Rotates a canvas by 180deg (upside-down warp rescue). */
+function rotate180Canvas(src: HTMLCanvasElement): HTMLCanvasElement {
+  const out = document.createElement("canvas");
+  out.width = src.width;
+  out.height = src.height;
+  const ctx = out.getContext("2d");
+  if (!ctx) return src;
+  ctx.translate(src.width, src.height);
+  ctx.scale(-1, -1);
+  ctx.drawImage(src, 0, 0);
+  return out;
+}
+
 function rotate90Canvas(
   src: HTMLCanvasElement,
   dir: 90 | -90,
@@ -537,7 +563,22 @@ export function Scan({
   const embedBudgetRef = useRef(6000);
   const parallelOkRef = useRef(true);
   const attemptStartedRef = useRef(0);
+  const attemptKindRef = useRef<"auto" | "manual">("auto");
   const attemptsRef = useRef(0);
+  const ocrStrikesRef = useRef(0);
+  const noteOcrTimeout = useCallback(() => {
+    // Terminating the Tesseract worker mid-job makes its internal send()
+    // throw on a null worker and leaves dangling promises. Only recycle
+    // after repeated timeouts suggest the worker is actually wedged.
+    ocrStrikesRef.current += 1;
+    if (ocrStrikesRef.current >= 3) {
+      ocrStrikesRef.current = 0;
+      void resetOcrWorker();
+    }
+  }, []);
+  const noteOcrSuccess = useCallback(() => {
+    ocrStrikesRef.current = 0;
+  }, []);
   const failStreakRef = useRef(0);
   const emptyFramesRef = useRef(0);
 
@@ -654,7 +695,10 @@ export function Scan({
     // measured from an element — centered in the viewport, card aspect,
     // min(42%, 280px) wide (min(56%, 240px) at ≤720px, matching styles.css).
     const narrow = window.matchMedia("(max-width: 720px)").matches;
-    const gw = Math.min(view.width * (narrow ? 0.56 : 0.42), narrow ? 240 : 280);
+    const gw = Math.min(
+      view.width * (narrow ? 0.56 : 0.42),
+      narrow ? 240 : 280,
+    );
     const gh = (gw * 88) / 63;
     const frame = {
       left: view.left + (view.width - gw) / 2,
@@ -980,9 +1024,12 @@ export function Scan({
             if (sweepDue && (hits[0]?.score ?? 0) < 0.75 && !embedBusy()) {
               sweepRan = true;
               sweepAtRef.current = Date.now();
-              for (const dir of [90, -90] as const) {
+              for (const { rotated, label } of [
+                { rotated: rotate90Canvas(canvas, 90), label: "rot90" },
+                { rotated: rotate90Canvas(canvas, -90), label: "rot-90" },
+                { rotated: rotate180Canvas(canvas), label: "rot180" },
+              ]) {
                 if (embedBusy() && photoVec) break;
-                const rotated = rotate90Canvas(canvas, dir);
                 const rotVec = await withTimeout(
                   embedCanvas(rotated),
                   embedBudgetRef.current,
@@ -997,11 +1044,14 @@ export function Scan({
                   canvas = rotated;
                   hits.length = 0;
                   hits.push(...rotHits);
-                  embedDiag = `embed(rot${dir}) ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`;
+                  embedDiag = `embed(${label}) ${hits[0]?.id ?? "—"} ${hits[0]?.score.toFixed(2) ?? ""}`;
                   for (const hit of hits) {
                     const prev = bestCosRef.current.get(hit.id);
                     if (!prev || hit.score > prev.score) {
-                      bestCosRef.current.set(hit.id, { score: hit.score, at: seq });
+                      bestCosRef.current.set(hit.id, {
+                        score: hit.score,
+                        at: seq,
+                      });
                     } else {
                       prev.at = seq;
                     }
@@ -1026,7 +1076,12 @@ export function Scan({
                   searchIndex(rotVec, readyNow.index, 10),
                   6000,
                 ).catch(() => [] as EmbeddingHit[]);
-                console.log("[scan] embed angle", deg, rotHits[0]?.id, rotHits[0]?.score);
+                console.log(
+                  "[scan] embed angle",
+                  deg,
+                  rotHits[0]?.id,
+                  rotHits[0]?.score,
+                );
                 if ((rotHits[0]?.score ?? 0) > (hits[0]?.score ?? 0) + 0.03) {
                   photoVec = rotVec;
                   canvas = rotated;
@@ -1036,7 +1091,10 @@ export function Scan({
                   for (const hit of hits) {
                     const prev = bestCosRef.current.get(hit.id);
                     if (!prev || hit.score > prev.score) {
-                      bestCosRef.current.set(hit.id, { score: hit.score, at: seq });
+                      bestCosRef.current.set(hit.id, {
+                        score: hit.score,
+                        at: seq,
+                      });
                     } else {
                       prev.at = seq;
                     }
@@ -1092,9 +1150,9 @@ export function Scan({
               !!seed && !!topNow && seed.id === topNow.id && seed.seen >= 2;
             const fastArt = Boolean(
               !staleVec &&
-                topNow &&
-                ((topNow.score >= 0.82 && lead >= 0.05) ||
-                  (agreed && topNow.score >= 0.75 && lead >= 0.04)),
+              topNow &&
+              ((topNow.score >= 0.82 && lead >= 0.05) ||
+                (agreed && topNow.score >= 0.75 && lead >= 0.04)),
             );
             const reprintTie =
               fastArt &&
@@ -1261,7 +1319,9 @@ export function Scan({
         const ocrStart = performance.now();
         const settled = await withTimeout(ocrPromise, 10000);
         ocrResult = settled;
-        if (!reuseOcr) ocrDiag = `ocr ${((performance.now() - ocrStart) / 1000).toFixed(1)}s`;
+        noteOcrSuccess();
+        if (!reuseOcr)
+          ocrDiag = `ocr ${((performance.now() - ocrStart) / 1000).toFixed(1)}s`;
         parsed = settled.guess;
         observation =
           quality < 1
@@ -1270,7 +1330,7 @@ export function Scan({
       } catch {
         // Hung or crashed OCR: recycle the worker and retry next tick.
         parallelOkRef.current = false;
-        void resetOcrWorker();
+        noteOcrTimeout();
         setStageNote("Text reader timed out — retrying…");
         setDiag((prev) => ({ ...prev, last: `${embedDiag} · ocr: timeout` }));
         {
@@ -1410,9 +1470,11 @@ export function Scan({
           // precise pool away for a broad one.
           const ocrName = summary.name ?? "";
           const named =
-            pool.find((c) => ocrName && nameSimilarity(ocrName, c.name) >= 0.55) ??
+            pool.find(
+              (c) => ocrName && nameSimilarity(ocrName, c.name) >= 0.55,
+            ) ??
             (new Set(pool.map((c) => c.name)).size === 1 ? pool[0] : undefined);
-          poolNameRef.current = named ? (ocrName || named.name) : ocrName;
+          poolNameRef.current = named ? ocrName || named.name : ocrName;
           if (named && !ocrName) {
             evidenceRef.current = {
               ...evidenceRef.current,
@@ -1432,10 +1494,7 @@ export function Scan({
         summary.name &&
         summary.name.toLowerCase() === poolNameRef.current.toLowerCase();
       const retryDue = Date.now() - poolTriedAtRef.current > 2500;
-      if (
-        summary.name &&
-        (!sameName || (!poolRef.current && retryDue))
-      ) {
+      if (summary.name && (!sameName || (!poolRef.current && retryDue))) {
         // Votes are sharpness-weighted (0.35–1 per frame), not frame counts:
         // a dark room adds 0.35 a frame, so ">= 1" meant three agreeing reads
         // before the first lookup — and the OCR name varies frame to frame
@@ -1556,10 +1615,9 @@ export function Scan({
             try {
               const ready = peekReadyEmbeddings();
               if (ready) {
-                photoVec ??= await withTimeout(
-                  embedCanvas(canvas),
-                  4000,
-                ).catch(() => null);
+                photoVec ??= await withTimeout(embedCanvas(canvas), 4000).catch(
+                  () => null,
+                );
                 if (photoVec) {
                   const cos = candidateCosines(photoVec, leaders, ready.index);
                   // Semi-OK frames add up: keep each candidate's best
@@ -1631,7 +1689,10 @@ export function Scan({
       // leading candidate, even on frames that do not decide anything.
       {
         const leading = scored?.find((c) => !c.eliminated);
-        if (heldCardRef.current && leading?.card.id === heldCardRef.current.id) {
+        if (
+          heldCardRef.current &&
+          leading?.card.id === heldCardRef.current.id
+        ) {
           heldCardRef.current.lastSeen = Date.now();
         }
       }
@@ -1651,11 +1712,12 @@ export function Scan({
           ? artPick
           : null;
       if (artPickOk) {
-        setDiag((prev) => ({ ...prev, last: `${prev.last} · art picks printing` }));
+        setDiag((prev) => ({
+          ...prev,
+          last: `${prev.last} · art picks printing`,
+        }));
       }
-      const presentTop = scored
-        ? (presentationTop(scored) ?? artPickOk)
-        : null;
+      const presentTop = scored ? (presentationTop(scored) ?? artPickOk) : null;
       const forcedTop =
         !presentTop && scored && attemptsRef.current >= 3
           ? scored.find((c) => !c.eliminated)
@@ -1685,7 +1747,9 @@ export function Scan({
             // printing in the list.
             acceptScanned(
               top.card,
-              isReprintTie(scored) ? Math.min(60, report?.pct ?? 60) : report?.pct,
+              isReprintTie(scored)
+                ? Math.min(60, report?.pct ?? 60)
+                : report?.pct,
               summary.number ?? parsed.number ?? undefined,
             );
             return;
@@ -1754,11 +1818,16 @@ export function Scan({
     ) => {
       prewarmEmbeddings();
       if (manual) tokenRef.current += 1; // invalidate any in-flight auto attempt
-      while (busyRef.current && manual) {
-        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      {
+        let spins = 0;
+        while (busyRef.current && manual && spins++ < 40) {
+          await new Promise((resolve) => window.setTimeout(resolve, 120));
+        }
       }
       if (busyRef.current) return;
       attemptStartedRef.current = Date.now();
+      attemptKindRef.current = manual ? "manual" : "auto";
+      const manualDeadline = manual ? Date.now() + 45000 : Infinity;
       const token = tokenRef.current;
       busyRef.current = token;
 
@@ -1790,19 +1859,35 @@ export function Scan({
           ),
           15000,
         );
-        console.log("[scan] ocr done:", JSON.stringify(parsed.name), parsed.number ?? "");
+        console.log(
+          "[scan] ocr done:",
+          JSON.stringify(parsed.name),
+          parsed.number ?? "",
+        );
         if (tokenRef.current !== token) return;
 
         if (!parsed.name && manual) {
-          for (const dir of [90, -90] as const) {
+          for (const rotatedCanvas of [
+            rotate90Canvas(canvas, 90),
+            rotate90Canvas(canvas, -90),
+            rotate180Canvas(canvas),
+          ]) {
+            if (Date.now() > manualDeadline) break;
             try {
-              const rotatedCanvas = rotate90Canvas(canvas, dir);
               const alt = await withTimeout(
                 scanCanvas(rotatedCanvas, () => undefined, setsRef.current),
                 12000,
               );
-              console.log("[scan] ocr rot", dir, JSON.stringify(alt.name));
-              if (alt.name && tokenRef.current === token) {
+              console.log(
+                "[scan] ocr rot",
+                `${rotatedCanvas.width}x${rotatedCanvas.height}`,
+                JSON.stringify(alt.name),
+              );
+              if (
+                alt.name &&
+                (alt.confidence ?? 0) >= 55 &&
+                tokenRef.current === token
+              ) {
                 parsed = alt;
                 canvas = rotatedCanvas;
                 break;
@@ -1814,15 +1899,10 @@ export function Scan({
           }
         }
 
-        if (!parsed.name) {
-          if (manual) {
-            setError(
-              "Could not read a card name. Fill the frame with the card, add light, and try again — or type the name below.",
-            );
-            setPhase("error");
-          }
-          return;
-        }
+        // No readable name: auto attempts just retry next frame, but a
+        // manual upload should still reach the artwork rescue below
+        // instead of dying here.
+        if (!parsed.name && !manual) return;
 
         const key = `${parsed.name.toLowerCase()}|${parsed.number ?? ""}|${parsed.alternates.join(",")}`;
         const cachedLookup = lookupCacheRef.current.get(key);
@@ -1831,7 +1911,8 @@ export function Scan({
         // was down for that one request".
         const cacheFresh =
           cachedLookup &&
-          (cachedLookup.items.length > 0 || Date.now() - cachedLookup.at < 6000);
+          (cachedLookup.items.length > 0 ||
+            Date.now() - cachedLookup.at < 6000);
         let found = cacheFresh ? cachedLookup.items : null;
         let lookupFailed = false;
         if (!found) {
@@ -1878,7 +1959,11 @@ export function Scan({
                 number: retry.number ?? parsed.number,
                 alternates: retry.alternates,
               };
-              console.log("[scan] raw retry name:", retry.name, retryFound.length);
+              console.log(
+                "[scan] raw retry name:",
+                retry.name,
+                retryFound.length,
+              );
             }
           }
         }
@@ -1890,37 +1975,119 @@ export function Scan({
           let visual: Map<string, number> | null = null;
           try {
             const ready = peekReadyEmbeddings();
-            if (ready && found.length > 1) {
+            if (ready && found.length > 0) {
               // Every one of these can stall on a phone (worker round-trip,
               // 11M-flop search, card lookup). None may hold the attempt.
               const vec = await withTimeout(embedCanvas(canvas), 4000).catch(
                 () => null,
               );
-              if (vec) {
-                const cos = candidateCosines(
-                  vec,
-                  found.slice(0, 12).map((c) => c.card),
-                  ready.index,
-                );
+              {
+                const cos = vec
+                  ? candidateCosines(
+                      vec,
+                      found.slice(0, 12).map((c) => c.card),
+                      ready.index,
+                    )
+                  : new Map<string, number>();
                 if (cos.size > 0) {
                   visual = new Map(
                     [...cos].map(([id, v]) => [id, calibrateCosine(v)]),
                   );
                 }
-                if (tokenRef.current === token) {
+                if (vec && tokenRef.current === token) {
                   const topHit = (
                     await withTimeout(
                       searchIndex(vec, ready.index, 1),
                       5000,
                     ).catch(() => [] as EmbeddingHit[])
                   )[0];
-                  if (topHit && topHit.score >= 0.62 && tokenRef.current === token) {
+                  if (
+                    topHit &&
+                    topHit.score >= 0.62 &&
+                    tokenRef.current === token
+                  ) {
                     const resolved = await withTimeout(
                       resolveHitCard(topHit),
                       5000,
                     ).catch(() => null);
                     if (resolved && tokenRef.current === token) {
                       nnTop = { hit: topHit, card: resolved };
+                    }
+                  }
+                }
+                if (
+                  (!nnTop || nnTop.hit.score < 0.72) &&
+                  rawCanvas &&
+                  rawCanvas !== canvas &&
+                  tokenRef.current === token
+                ) {
+                  const rawVec = await withTimeout(
+                    embedCanvas(rawCanvas),
+                    4000,
+                  ).catch(() => null);
+                  if (rawVec && tokenRef.current === token) {
+                    const rawHit = (
+                      await withTimeout(
+                        searchIndex(rawVec, ready.index, 1),
+                        5000,
+                      ).catch(() => [] as EmbeddingHit[])
+                    )[0];
+                    if (
+                      rawHit &&
+                      rawHit.score >= 0.62 &&
+                      tokenRef.current === token
+                    ) {
+                      const resolved = await withTimeout(
+                        resolveHitCard(rawHit),
+                        5000,
+                      ).catch(() => null);
+                      if (resolved && tokenRef.current === token) {
+                        nnTop = { hit: rawHit, card: resolved };
+                      }
+                    }
+                  }
+                }
+                if (
+                  (!nnTop || nnTop.hit.score < 0.72) &&
+                  tokenRef.current === token
+                ) {
+                  let bestRotHit: EmbeddingHit | undefined;
+                  for (const variant of [
+                    rotate90Canvas(canvas, 90),
+                    rotate90Canvas(canvas, -90),
+                    rotate180Canvas(canvas),
+                  ]) {
+                    const rotVec = await withTimeout(
+                      embedCanvas(variant),
+                      4000,
+                    ).catch(() => null);
+                    if (!rotVec || tokenRef.current !== token) break;
+                    const rotHit = (
+                      await withTimeout(
+                        searchIndex(rotVec, ready.index, 1),
+                        5000,
+                      ).catch(() => [] as EmbeddingHit[])
+                    )[0];
+                    console.log("[scan] rerank rot", rotHit?.id, rotHit?.score);
+                    if (
+                      rotHit &&
+                      rotHit.score > (bestRotHit?.score ?? -1) &&
+                      rotHit.score > (nnTop?.hit.score ?? -1)
+                    ) {
+                      bestRotHit = rotHit;
+                    }
+                  }
+                  if (
+                    bestRotHit &&
+                    bestRotHit.score >= 0.62 &&
+                    tokenRef.current === token
+                  ) {
+                    const resolved = await withTimeout(
+                      resolveHitCard(bestRotHit),
+                      5000,
+                    ).catch(() => null);
+                    if (resolved && tokenRef.current === token) {
+                      nnTop = { hit: bestRotHit, card: resolved };
                     }
                   }
                 }
@@ -1968,7 +2135,13 @@ export function Scan({
         // on a near-certain score. A photo of the actual card embeds at ~0.9
         // cosine; 0.7 is just a look-alike (same era layout, similar palette)
         // and used to silently replace a correctly read name.
-        const nnFloor = parsed.name ? 0.9 : 0.8;
+        const nnFloor = nnTop
+          ? normalizeKey(nnTop.card.name) === normalizeKey(parsed.name)
+            ? 0.9
+            : parsed.name
+              ? 0.72
+              : 0.62
+          : 0.9;
         if (
           nnTop &&
           nnTop.hit.score >= nnFloor &&
@@ -1992,7 +2165,11 @@ export function Scan({
         // Text lookup found nothing at all: identify by artwork. Not when the
         // database merely failed to answer, though — that must be retried, not
         // papered over with a guess.
-        if (ranked.length === 0 && !lookupFailed) {
+        if (
+          ranked.length === 0 &&
+          !lookupFailed &&
+          Date.now() < manualDeadline
+        ) {
           try {
             const ready = peekReadyEmbeddings();
             if (ready) {
@@ -2011,13 +2188,13 @@ export function Scan({
                   src,
                   rotate90Canvas(src, 90),
                   rotate90Canvas(src, -90),
+                  rotate180Canvas(src),
                 ];
                 for (const variant of variants) {
                   if (Date.now() > rescueUntil) break;
-                  const v = await withTimeout(
-                    embedCanvas(variant),
-                    3000,
-                  ).catch(() => null);
+                  const v = await withTimeout(embedCanvas(variant), 3000).catch(
+                    () => null,
+                  );
                   if (!v || tokenRef.current !== token) break;
                   const hs = await withTimeout(
                     searchIndex(v, ready.index, 3),
@@ -2043,7 +2220,12 @@ export function Scan({
                     searchIndex(rotVec, ready.index, 3),
                     5000,
                   ).catch(() => [] as EmbeddingHit[]);
-                  console.log("[scan] rescue angle", deg, rotHits[0]?.id, rotHits[0]?.score);
+                  console.log(
+                    "[scan] rescue angle",
+                    deg,
+                    rotHits[0]?.id,
+                    rotHits[0]?.score,
+                  );
                   if (rotHits[0] && rotHits[0].score > (hit?.score ?? -1)) {
                     hit = rotHits[0];
                     bestHits = rotHits;
@@ -2053,15 +2235,20 @@ export function Scan({
               // Only a near-certain artwork match may stand in for an unreadable
               // name. A real photo of the card lands around 0.9 cosine; 0.6–0.7
               // is a look-alike and was being presented as fact.
-              if (hit && hit.score >= 0.82) {
-                const floor = Math.max(0.82, hit.score - 0.04);
+              if (hit && hit.score >= 0.7) {
+                const floor = Math.max(0.7, hit.score - 0.04);
                 const resolvedList: MatchCandidate[] = [];
                 for (const h of bestHits.filter((b) => b.score >= floor)) {
                   const resolved = await withTimeout(
                     resolveHitCard(h),
                     5000,
                   ).catch(() => null);
-                  console.log("[scan] rescue resolved:", resolved?.id, "from hit", h.id);
+                  console.log(
+                    "[scan] rescue resolved:",
+                    resolved?.id,
+                    "from hit",
+                    h.id,
+                  );
                   if (resolved && tokenRef.current === token) {
                     resolvedList.push({
                       card: resolved,
@@ -2113,6 +2300,8 @@ export function Scan({
         }
       } catch (err) {
         if (manual && tokenRef.current === token) {
+          if (err instanceof Error && err.message === "timeout")
+            noteOcrTimeout();
           setError(
             err instanceof Error && err.message === "timeout"
               ? "Reading timed out — try a clearer, straight-on photo."
@@ -2144,6 +2333,8 @@ export function Scan({
     // that has run past its budget, invalidate it, and let scanning retry.
     const watchdog = window.setInterval(() => {
       if (!busyRef.current) return;
+      // Manual attempts have their own deadline management; never abort them.
+      if (attemptKindRef.current === "manual") return;
       const stuckMs = Date.now() - attemptStartedRef.current;
       if (stuckMs < 25000) return;
       tokenRef.current += 1;
@@ -2223,7 +2414,8 @@ export function Scan({
         {
           const ls = embeddingLoadState();
           const timing = embedTiming();
-          const cost = timing.ms > 0 ? ` ${(timing.ms / 1000).toFixed(1)}s/frame` : "";
+          const cost =
+            timing.ms > 0 ? ` ${(timing.ms / 1000).toFixed(1)}s/frame` : "";
           const backend = timing.backend ? ` (${timing.backend})` : "";
           const modelStr =
             ls.state === "failed"
@@ -2269,7 +2461,13 @@ export function Scan({
             // Always locate: the edge-based finder (rectfind.ts) is a few ms
             // and is what makes the artwork match work on a hand-held card.
             const frame = await straighten(canvas);
-            await performScan(frame.canvas, false, quality, undefined, frame.warped);
+            await performScan(
+              frame.canvas,
+              false,
+              quality,
+              undefined,
+              frame.warped,
+            );
             if (debugFramesRef.current) {
               void postDebugFrame(
                 canvas,
@@ -2364,7 +2562,7 @@ export function Scan({
       setPreview(null);
       setProgress({ label: "Preparing photo", pct: 0.04 });
       try {
-        const bitmap = await createImageBitmap(file);
+        const bitmap = await withTimeout(createImageBitmap(file), 8000);
         let canvas: HTMLCanvasElement;
         if (bitmap.width > bitmap.height * 1.15) {
           // Landscape photo: the card is usually centred, so crop to its aspect.
@@ -2572,7 +2770,10 @@ export function Scan({
                   checked={debugFrames}
                   onChange={(event) => {
                     const on = event.target.checked;
-                    localStorage.setItem("cardfolio.debugFrames", on ? "1" : "0");
+                    localStorage.setItem(
+                      "cardfolio.debugFrames",
+                      on ? "1" : "0",
+                    );
                     setDebugFrames(on);
                   }}
                 />{" "}
@@ -2604,11 +2805,7 @@ export function Scan({
           </button>
 
           {scanned > 0 ? (
-            <button
-              type="button"
-              className="btn primary sm"
-              onClick={onReview}
-            >
+            <button type="button" className="btn primary sm" onClick={onReview}>
               <Icon name="check" size={15} /> Review {scanned}{" "}
               {scanned === 1 ? "card" : "cards"}
             </button>

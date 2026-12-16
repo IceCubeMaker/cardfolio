@@ -231,7 +231,9 @@ export function locateCard(
 
     // Straight-edge finder first: it survives the hand holding the card and
     // textured backgrounds, which merge into the silhouette below.
-    const rect = findCardRect(gray, w, h);
+    const rect = findCardRect(gray, w, h, {
+      onReject: (stage, info) => opts.onReject?.(`rectfind:${stage}`, info),
+    });
     if (rect && rect.score >= 0.6) {
       const kx = sw / w;
       const ky = sh / h;

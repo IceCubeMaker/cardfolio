@@ -319,6 +319,18 @@ function ensureWorker(): Promise<void> {
         });
         setTimeout(() => {
           if (initSettle) {
+            // Terminate the zombie so a late "ready" from it cannot
+            // resurrect state for a worker we have abandoned.
+            try {
+              w.terminate();
+            } catch {
+              /* already dead */
+            }
+            if (worker === w) {
+              worker = null;
+              workerInitPromise = null;
+              workerReadyFlag = false;
+            }
             initSettle.reject(new Error("worker init timeout"));
             initSettle = null;
           }
@@ -373,8 +385,17 @@ function buildNameNumber(ids: string[], names: string[]): Map<string, number> {
   return map;
 }
 
+function raceTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(label)), ms),
+    ),
+  ]);
+}
+
 async function loadIndex(): Promise<EmbeddingIndex> {
-  const metaResponse = await fetch(metaUrl());
+  const metaResponse = await raceTimeout(fetch(metaUrl()), 20000, "index meta timeout");
   if (!metaResponse.ok) throw new Error("Embedding index unavailable");
   const meta = (await metaResponse.json()) as {
     ids: string[];
@@ -418,7 +439,7 @@ async function loadIndex(): Promise<EmbeddingIndex> {
     /* Cache Storage unavailable: decode from float16 below */
   }
 
-  const binResponse = await fetch(indexUrl());
+  const binResponse = await raceTimeout(fetch(indexUrl()), 20000, "index timeout");
   if (!binResponse.ok) throw new Error("Embedding index unavailable");
   const buffer = await binResponse.arrayBuffer();
   const view = new DataView(buffer);
